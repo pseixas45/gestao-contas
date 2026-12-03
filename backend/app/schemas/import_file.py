@@ -106,6 +106,8 @@ class ImportBatchResponse(BaseModel):
     status: ImportStatus
     error_message: Optional[str]
     imported_at: datetime
+    needs_review: bool = False
+    approved_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 

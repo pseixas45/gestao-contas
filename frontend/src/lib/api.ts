@@ -1306,4 +1306,93 @@ export const importAgentApi = {
   },
 };
 
+// ----------------------------------------------------------------------------
+// Open Finance (Pluggy) — sincronização
+// ----------------------------------------------------------------------------
+export type ConnectionKind = 'checking' | 'credit_card' | 'investment';
+
+export interface ExternalConnection {
+  id: number;
+  account_id: number;
+  provider: string;
+  pluggy_item_id: string;
+  pluggy_account_id: string | null;
+  kind: ConnectionKind;
+  is_active: boolean;
+  last_synced_at: string | null;
+  last_status: string | null;
+  notes: string | null;
+}
+
+export interface SyncRun {
+  id: number;
+  started_at: string;
+  finished_at: string | null;
+  trigger: string;
+  status: string;
+  email_sent: boolean;
+  summary: any | null;
+}
+
+export interface HeldBatch {
+  id: number;
+  account_id: number;
+  filename: string;
+  imported_records: number;
+  duplicate_records: number;
+  status: string;
+  needs_review: boolean;
+  approved_at: string | null;
+  imported_at: string;
+}
+
+export const syncApi = {
+  connectToken: async (itemId?: string): Promise<string> => {
+    const response = await api.post('/sync/connect-token', { item_id: itemId ?? null });
+    return response.data.accessToken;
+  },
+  listConnections: async (): Promise<ExternalConnection[]> => {
+    const response = await api.get('/sync/connections');
+    return response.data;
+  },
+  createConnection: async (data: {
+    account_id: number;
+    pluggy_item_id: string;
+    pluggy_account_id?: string | null;
+    kind: ConnectionKind;
+    notes?: string;
+  }): Promise<ExternalConnection> => {
+    const response = await api.post('/sync/connections', data);
+    return response.data;
+  },
+  updateConnection: async (
+    id: number,
+    data: Partial<{ is_active: boolean; account_id: number; pluggy_account_id: string; notes: string }>
+  ): Promise<ExternalConnection> => {
+    const response = await api.patch(`/sync/connections/${id}`, data);
+    return response.data;
+  },
+  run: async (connectionIds?: number[]): Promise<any> => {
+    const response = await api.post('/sync/run', { connection_ids: connectionIds ?? null });
+    return response.data;
+  },
+  listRuns: async (limit = 20): Promise<SyncRun[]> => {
+    const response = await api.get('/sync/runs', { params: { limit } });
+    return response.data;
+  },
+  // Lotes "segurados" aguardando revisão (vindos da sincronização)
+  listHeldBatches: async (): Promise<HeldBatch[]> => {
+    const response = await api.get('/imports/batches', { params: { needs_review: true } });
+    return response.data;
+  },
+  approveBatch: async (batchId: number): Promise<any> => {
+    const response = await api.post(`/imports/batches/${batchId}/approve`);
+    return response.data;
+  },
+  revertBatch: async (batchId: number): Promise<any> => {
+    const response = await api.post(`/imports/batches/${batchId}/revert`);
+    return response.data;
+  },
+};
+
 export default api;

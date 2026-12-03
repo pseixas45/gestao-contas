@@ -19,6 +19,7 @@ import {
   LineChart,
   Receipt,
   CalendarRange,
+  RefreshCw,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -54,6 +55,7 @@ export default function Sidebar({ pendingCount = 0, onLogout, isOpen = false, on
       title: 'Operações',
       items: [
         { href: '/importar', label: 'Importar', icon: <Upload size={18} /> },
+        { href: '/sincronizacao', label: 'Sincronização', icon: <RefreshCw size={18} /> },
         { href: '/transacoes', label: 'Transações', icon: <ArrowLeftRight size={18} /> },
         { href: '/transacoes/pendentes', label: 'Pendentes', icon: <AlertCircle size={18} />, badge: pendingCount },
       ],

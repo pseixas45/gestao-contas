@@ -706,14 +706,17 @@ def check_overlap(
 @router.get("/batches", response_model=List[ImportBatchResponse])
 def list_batches(
     account_id: Optional[int] = None,
+    needs_review: Optional[bool] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
-    """Listar histórico de importações."""
+    """Listar histórico de importações. Filtra por conta e/ou lotes em revisão."""
     query = db.query(ImportBatch)
 
     if account_id:
         query = query.filter(ImportBatch.account_id == account_id)
+    if needs_review is not None:
+        query = query.filter(ImportBatch.needs_review == needs_review)
 
     batches = query.order_by(ImportBatch.imported_at.desc()).limit(100).all()
     return batches
