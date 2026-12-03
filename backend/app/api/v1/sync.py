@@ -46,6 +46,7 @@ class ConnectionCreate(BaseModel):
     pluggy_item_id: str
     pluggy_account_id: Optional[str] = None
     kind: ConnectionKind
+    invert_amount: Optional[bool] = None
     notes: Optional[str] = None
 
 
@@ -153,7 +154,7 @@ def create_connection(
     conn = ExternalConnection(
         account_id=body.account_id, provider="pluggy",
         pluggy_item_id=body.pluggy_item_id, pluggy_account_id=body.pluggy_account_id,
-        kind=body.kind, notes=body.notes, is_active=True,
+        kind=body.kind, invert_amount=body.invert_amount, notes=body.notes, is_active=True,
     )
     db.add(conn)
     db.commit()

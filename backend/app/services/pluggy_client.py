@@ -170,18 +170,20 @@ class PluggyClient:
                 break
             results.extend(data.get("results", []))
             nxt = data.get("next")
-            if not nxt:
+            if not nxt or not isinstance(nxt, str):
                 break
-            # Normaliza o cursor para a próxima iteração
-            if isinstance(nxt, str) and nxt.startswith("http"):
+            # `next` é uma query string (ex.: "?accountId=...&after=<cursor>"); também
+            # toleramos URL absoluta ou caminho relativo, por robustez.
+            params = None
+            if nxt.startswith("http"):
                 path = nxt[len(self.base_url):] if nxt.startswith(self.base_url) else nxt
-                params = None
-            elif isinstance(nxt, str) and nxt.startswith("/"):
+            elif nxt.startswith("?"):
+                path = "/v2/transactions" + nxt
+            elif nxt.startswith("/"):
                 path = nxt
-                params = None
             else:
-                path = "/v2/transactions"
-                params = {"accountId": account_id, "pageCursor": nxt}
+                # fallback: trata como query string sem o '?'
+                path = "/v2/transactions?" + nxt
         return results
 
     # ------------------------------------------------------------ investments

@@ -203,7 +203,10 @@ class SyncService:
                 except ValueError:
                     cpd = None
 
-        rows = PluggyTransactionAdapter().build_rows(txns)
+        # Convenção de sinal: default inverte p/ cartão (Open Finance traz compra
+        # positiva), não inverte p/ conta corrente. Override explícito via invert_amount.
+        invert = conn.invert_amount if conn.invert_amount is not None else (conn.kind == ConnectionKind.CREDIT_CARD)
+        rows = PluggyTransactionAdapter(invert_sign=invert).build_rows(txns)
         svc = ImportService(self.db)
         before_balance = account.current_balance
         res = await svc.ingest_rows(

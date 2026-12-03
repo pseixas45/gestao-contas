@@ -53,6 +53,12 @@ class ExternalConnection(Base):
     kind = Column(Enum(ConnectionKind, inherit_schema=True), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
 
+    # Convenção de sinal do `amount` do Pluggy varia por fonte: conta corrente já vem
+    # com sinal correto; cartão real (Open Finance) traz COMPRA positiva (perspectiva
+    # da fatura) e precisa inverter p/ a nossa convenção (compra negativa = +dívida).
+    # None = heurística (inverte se cartão); True/False = override explícito por conexão.
+    invert_amount = Column(Boolean, nullable=True)
+
     # Estado da última sincronização
     last_synced_at = Column(DateTime, nullable=True)
     last_status = Column(String(20), nullable=True)   # ok / login_error / divergence / error

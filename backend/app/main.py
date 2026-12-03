@@ -212,6 +212,13 @@ def _run_migrations(db):
         _safe_alter("ALTER TABLE import_batches ADD COLUMN needs_review BOOLEAN DEFAULT FALSE", "import_batches.needs_review")
         _safe_alter("ALTER TABLE import_batches ADD COLUMN approved_at TIMESTAMP", "import_batches.approved_at")
 
+    # Migração: override de sinal por conexão (cartão real precisa inverter)
+    if "external_connections" in inspector.get_table_names():
+        ext_cols = [col["name"] for col in inspector.get_columns("external_connections")]
+        if "invert_amount" not in ext_cols:
+            logger.info("Migrando external_connections: adicionando invert_amount...")
+            _safe_alter("ALTER TABLE external_connections ADD COLUMN invert_amount BOOLEAN", "external_connections.invert_amount")
+
     # Migração: novos campos em assets
     if "assets" in inspector.get_table_names():
         asset_cols = [col["name"] for col in inspector.get_columns("assets")]
