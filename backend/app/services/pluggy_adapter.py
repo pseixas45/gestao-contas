@@ -156,8 +156,21 @@ def _map_asset_class(inv: Dict[str, Any]) -> AssetClassCode:
 
 
 def _market_value(inv: Dict[str, Any]) -> Decimal:
-    """Valor a mercado da posição (prioridade: balance > netWorth > value*quantity > amount)."""
-    for key in ("balance", "netWorth", "marketValue"):
+    """Valor a mercado BRUTO da posição (antes de IR), p/ bater com o app/relatórios.
+
+    No Open Finance de renda fixa, `amount` é o valor bruto e `balance` é o líquido
+    (pós-IR): amount − taxes = balance. Usamos o BRUTO (`amount`) quando ele existe e é
+    >= o líquido (`balance`); caso contrário caímos no balance/net worth/qtd×preço.
+    """
+    amount = inv.get("amount")
+    balance = inv.get("balance")
+    amount_d = _as_decimal(amount) if amount is not None else None
+    balance_d = _as_decimal(balance) if balance is not None else None
+    if amount_d is not None and (balance_d is None or amount_d >= balance_d):
+        return amount_d
+    if balance_d is not None:
+        return balance_d
+    for key in ("netWorth", "marketValue"):
         v = inv.get(key)
         if v is not None:
             return _as_decimal(v)
@@ -165,7 +178,7 @@ def _market_value(inv: Dict[str, Any]) -> Decimal:
     quantity = inv.get("quantity")
     if value is not None and quantity is not None:
         return _as_decimal(value) * _as_decimal(quantity)
-    return _as_decimal(inv.get("amount"))
+    return amount_d if amount_d is not None else Decimal("0")
 
 
 class PluggyInvestmentAdapter:
@@ -182,14 +195,17 @@ class PluggyInvestmentAdapter:
             value = _market_value(inv)
             total += value
             # value_invested: amount só quando NÃO foi usado como fallback do valor a mercado
-            amount = inv.get("amount")
-            has_market = any(inv.get(k) is not None for k in ("balance", "netWorth", "marketValue"))
-            invested = _as_decimal(amount) if (amount is not None and has_market) else None
+            # value_invested = capital aplicado (amountOriginal), quando disponível
+            invested = _as_decimal(inv.get("amountOriginal")) if inv.get("amountOriginal") is not None else None
+            gross = _as_decimal(inv.get("amount")) if inv.get("amount") is not None else value
+            net = _as_decimal(inv.get("balance")) if inv.get("balance") is not None else None
             positions.append({
                 "name": name,
                 "name_normalized": normalize_name(name),
                 "asset_class": _map_asset_class(inv),
-                "value": value,
+                "value": value,            # bruto (a mercado), bate com o app
+                "value_gross": gross,
+                "value_net": net,
                 "value_invested": invested,
                 "quantity": _as_decimal(inv.get("quantity")) if inv.get("quantity") is not None else None,
             })
