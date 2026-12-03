@@ -9,6 +9,7 @@ Rotas de sincronização Open Finance (Pluggy).
 Credenciais do Pluggy ficam só no backend (env var), nunca no frontend.
 """
 from typing import Optional, List
+from datetime import date
 import json
 import logging
 
@@ -54,6 +55,8 @@ class ConnectionUpdate(BaseModel):
     is_active: Optional[bool] = None
     account_id: Optional[int] = None
     pluggy_account_id: Optional[str] = None
+    last_cursor_date: Optional[date] = None
+    invert_amount: Optional[bool] = None
     notes: Optional[str] = None
 
 
@@ -178,6 +181,10 @@ def update_connection(
         conn.account_id = body.account_id
     if body.pluggy_account_id is not None:
         conn.pluggy_account_id = body.pluggy_account_id
+    if body.last_cursor_date is not None:
+        conn.last_cursor_date = body.last_cursor_date
+    if body.invert_amount is not None:
+        conn.invert_amount = body.invert_amount
     if body.notes is not None:
         conn.notes = body.notes
     db.commit()

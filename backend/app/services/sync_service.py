@@ -191,9 +191,17 @@ class SyncService:
         if not pacct:
             raise ValueError(f"conta Pluggy {conn.pluggy_account_id} não veio no item")
 
-        # O /v2/transactions não filtra por data; puxamos tudo e o dedup resolve a
-        # sobreposição (hash+fuzzy+pluggy_transaction_id).
+        # O /v2/transactions não filtra por data; puxamos tudo e aplicamos o marco
+        # (last_cursor_date): só ingere transações A PARTIR dele, excluindo o período
+        # já coberto por carga de arquivo (que não tem pluggy_transaction_id e escapa
+        # do dedup fuzzy). O marco é fixo; nas sincronizações seguintes o dedup por
+        # pluggy_transaction_id cuida da sobreposição do período pós-marco.
         txns = await self.client.list_transactions(conn.pluggy_account_id)
+        total_fetched = len(txns)
+        cutoff = conn.last_cursor_date
+        if cutoff:
+            iso = cutoff.isoformat()
+            txns = [t for t in txns if str(t.get("date") or "")[:10] >= iso]
 
         cpd = None
         if conn.kind == ConnectionKind.CREDIT_CARD:
@@ -223,7 +231,8 @@ class SyncService:
         diff = (pluggy_balance - projected) if pluggy_balance is not None else None
         divergence = bool(diff is not None and abs(diff) >= Decimal("0.01"))
 
-        conn.last_cursor_date = date.today()
+        # Marco fixo: NÃO auto-avança (seria "só o último dia" na próxima vez e
+        # perderia lançamentos; o dedup por pluggy_transaction_id já evita repetição).
         conn.last_status = "divergence" if divergence else "ok"
 
         return {
@@ -232,6 +241,8 @@ class SyncService:
             "account_name": account.name,
             "kind": conn.kind.value,
             "batch_id": res.batch_id,
+            "fetched": total_fetched,
+            "cutoff": cutoff.isoformat() if cutoff else None,
             "new": res.imported_count,
             "duplicates": res.duplicate_count,
             "errors": res.error_count,
