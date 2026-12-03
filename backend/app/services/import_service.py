@@ -696,6 +696,10 @@ class ImportService:
             dates = [t.date for t in transactions]
             batch.date_start = min(dates)
             batch.date_end = max(dates)
+        else:
+            # Sem lançamentos novos (ex.: sync semanal sem novidade) → não há o que
+            # revisar; evita poluir a fila de revisão com lotes vazios.
+            batch.needs_review = False
         batch.status = (
             ImportStatus.COMPLETED_WITH_DUPLICATES if duplicates else ImportStatus.COMPLETED
         )
