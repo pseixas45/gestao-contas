@@ -95,7 +95,15 @@ class InvestmentImportService:
         data = parser.parse()
         return self._save_parsed_data(data, file_path, account_id)
 
-    def _save_parsed_data(self, data, file_path: str, account_id: int) -> Dict[str, Any]:
+    def save_snapshot(self, data, account_id: int, filename: str,
+                      file_type: FileType = FileType.XLSX) -> Dict[str, Any]:
+        """Salva um ParsedSnapshot já pronto (ex.: vindo do Pluggy), sem arquivo.
+        Reusa toda a lógica idempotente de _save_parsed_data."""
+        return self._save_parsed_data(data, filename, account_id, filename=filename, file_type=file_type)
+
+    def _save_parsed_data(self, data, file_path: str, account_id: int,
+                          filename: Optional[str] = None,
+                          file_type: Optional[FileType] = None) -> Dict[str, Any]:
         """Salva um ParsedSnapshot no banco (cria batch, snapshot, posições)."""
 
         # Cache de AssetClass
@@ -103,12 +111,15 @@ class InvestmentImportService:
         for ac in self.db.query(AssetClass).all():
             class_cache[ac.code] = ac
 
-        # ImportBatch
-        ext = Path(file_path).suffix.lower()
-        file_type = {".pdf": FileType.PDF, ".csv": FileType.CSV, ".xls": FileType.XLSX, ".xlsx": FileType.XLSX}.get(ext, FileType.PDF)
+        # ImportBatch — filename/file_type explícitos têm prioridade (fonte sem arquivo)
+        if file_type is None:
+            ext = Path(file_path).suffix.lower()
+            file_type = {".pdf": FileType.PDF, ".csv": FileType.CSV, ".xls": FileType.XLSX, ".xlsx": FileType.XLSX}.get(ext, FileType.PDF)
+        if filename is None:
+            filename = Path(file_path).name
         batch = ImportBatch(
             account_id=account_id,
-            filename=Path(file_path).name,
+            filename=filename,
             file_type=file_type,
             total_records=len(data["positions"]),
             imported_records=0,

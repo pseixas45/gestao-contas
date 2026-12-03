@@ -49,6 +49,10 @@ class Transaction(Base):
 
     # Campos para controle de importação e duplicatas
     transaction_hash = Column(String(64), unique=True, index=True)
+    # Id estável da transação no provedor de Open Finance (Pluggy). Chave extra de
+    # dedup determinística quando disponível — complementa hash/fuzzy, não substitui
+    # (histórico carregado por arquivo não tem esse id).
+    pluggy_transaction_id = Column(String(64), nullable=True, index=True)
     is_validated = Column(Boolean, default=False)
     import_batch_id = Column(Integer, ForeignKey("import_batches.id"), nullable=True)
 

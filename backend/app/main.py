@@ -206,6 +206,12 @@ def _run_migrations(db):
             db.rollback()
             logger.warning(f"Migração ignorada ({descr}): {e}")
 
+    # Migração: campos de revisão em import_batches (lotes Open Finance "segurados")
+    if "needs_review" not in columns:
+        logger.info("Migrando import_batches: adicionando needs_review, approved_at...")
+        _safe_alter("ALTER TABLE import_batches ADD COLUMN needs_review BOOLEAN DEFAULT FALSE", "import_batches.needs_review")
+        _safe_alter("ALTER TABLE import_batches ADD COLUMN approved_at TIMESTAMP", "import_batches.approved_at")
+
     # Migração: novos campos em assets
     if "assets" in inspector.get_table_names():
         asset_cols = [col["name"] for col in inspector.get_columns("assets")]
@@ -230,6 +236,17 @@ def _run_migrations(db):
             _safe_alter(
                 "ALTER TABLE transactions ADD COLUMN asset_id INTEGER REFERENCES assets(id)",
                 "transactions.asset_id",
+            )
+        if "pluggy_transaction_id" not in txn_cols:
+            logger.info("Migrando transactions: adicionando pluggy_transaction_id...")
+            _safe_alter(
+                "ALTER TABLE transactions ADD COLUMN pluggy_transaction_id VARCHAR(64)",
+                "transactions.pluggy_transaction_id",
+            )
+            _safe_alter(
+                "CREATE INDEX IF NOT EXISTS ix_transactions_pluggy_transaction_id "
+                "ON transactions (pluggy_transaction_id)",
+                "transactions.pluggy_transaction_id.index",
             )
 
     # Migração: novos campos em investment_snapshots

@@ -1490,3 +1490,62 @@ def agent_classify_file(
         "warnings": warnings,
         "error": None,
     }
+
+
+@router.post("/batches/{batch_id}/approve")
+def approve_batch(
+    batch_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Aprova um lote 'segurado' (needs_review, vindo da sincronização Open Finance):
+    confirma o saldo da conta somando as transações do lote e limpa o needs_review."""
+    from datetime import datetime as _dt
+    batch = db.query(ImportBatch).filter(ImportBatch.id == batch_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Lote não encontrado")
+    if not batch.needs_review:
+        raise HTTPException(status_code=400, detail="Lote não está aguardando revisão")
+
+    account = db.query(BankAccount).filter(BankAccount.id == batch.account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail="Conta não encontrada")
+
+    total = sum(
+        (t.original_amount or Decimal("0"))
+        for t in db.query(Transaction).filter(Transaction.import_batch_id == batch_id).all()
+    )
+    log_balance_change(
+        db, account, account.current_balance + total,
+        'import', f'Aprovação lote {batch_id}: {total}'
+    )
+    batch.needs_review = False
+    batch.approved_at = _dt.utcnow()
+    db.commit()
+    return {
+        "batch_id": batch_id,
+        "approved": True,
+        "applied_amount": str(total),
+        "new_balance": str(account.current_balance),
+    }
+
+
+@router.post("/batches/{batch_id}/revert")
+def revert_batch(
+    batch_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    """Reverte um lote 'segurado' ainda não aprovado: apaga as transações do lote
+    (o saldo nunca foi confirmado, então nada a desfazer no saldo)."""
+    batch = db.query(ImportBatch).filter(ImportBatch.id == batch_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Lote não encontrado")
+    if not batch.needs_review:
+        raise HTTPException(status_code=400, detail="Só é possível reverter lote em revisão")
+    deleted = db.query(Transaction).filter(Transaction.import_batch_id == batch_id).delete()
+    batch.status = ImportStatus.FAILED
+    batch.error_message = "Revertido pelo usuário (revisão)"
+    batch.needs_review = False
+    db.commit()
+    return {"batch_id": batch_id, "reverted": True, "deleted_transactions": deleted}

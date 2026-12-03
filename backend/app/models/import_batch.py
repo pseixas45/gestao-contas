@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, DateTime, Date, ForeignKey, Enum, Text
+from sqlalchemy import Column, Integer, String, DateTime, Date, ForeignKey, Enum, Text, Boolean
 from sqlalchemy.orm import relationship
 import enum
 from app.database import Base
@@ -46,6 +46,12 @@ class ImportBatch(Base):
 
     status = Column(Enum(ImportStatus, inherit_schema=True), default=ImportStatus.PENDING)
     error_message = Column(Text)  # Mensagem de erro detalhada
+
+    # Lotes vindos da sincronização Open Finance entram "segurados": as transações
+    # são gravadas, mas o saldo só é confirmado quando o usuário aprova. needs_review
+    # marca esse estado; approved_at registra a aprovação.
+    needs_review = Column(Boolean, default=False)
+    approved_at = Column(DateTime, nullable=True)
 
     # Dados temporários (caminho do arquivo durante processamento)
     temp_file_path = Column(String(500))

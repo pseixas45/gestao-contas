@@ -613,6 +613,107 @@ class ImportService:
                 self.db.commit()
             raise
 
+    async def ingest_rows(
+        self,
+        rows: List[Dict[str, Any]],
+        column_mapping: ColumnMapping,
+        account_id: int,
+        *,
+        filename: str,
+        file_type: FileType = FileType.CSV,
+        needs_review: bool = False,
+        update_balance: bool = True,
+        card_payment_date_override: Optional[date] = None,
+    ) -> ImportResult:
+        """Ingere uma lista de linhas já parseadas (ex.: vindas do Pluggy), reusando
+        toda a pipeline de `_process_row` (multi-moeda, parcelas, dedup hash+fuzzy+id
+        Pluggy, categorização). Cria um ImportBatch e grava as transações novas.
+
+        Diferente de `process_import`, não lê arquivo nem apaga temp_file.
+
+        - needs_review=True marca o lote como "segurado" (Open Finance): as transações
+          entram no banco, mas se update_balance=False o saldo NÃO é confirmado até a
+          aprovação do usuário.
+        - Retorna ImportResult com contagens (novas/duplicatas/erros).
+        """
+        account = self.db.query(BankAccount).filter(BankAccount.id == account_id).first()
+        if not account:
+            raise ValueError("Conta não encontrada")
+
+        batch = ImportBatch(
+            account_id=account_id,
+            filename=filename,
+            file_type=file_type,
+            total_records=len(rows),
+            status=ImportStatus.PROCESSING,
+            needs_review=needs_review,
+        )
+        self.db.add(batch)
+        self.db.flush()  # precisa do batch.id
+
+        transactions = []
+        errors = []
+        duplicates = []
+        self._category_cache = {}
+        seen_hashes = set()
+
+        for idx, row in enumerate(rows):
+            try:
+                result = await self._process_row(
+                    row,
+                    column_mapping,
+                    account_id,
+                    batch.id,
+                    idx + 1,
+                    account,
+                    seen_hashes=seen_hashes,
+                    card_payment_date_override=card_payment_date_override,
+                )
+                if result['status'] == 'success':
+                    transactions.append(result['transaction'])
+                elif result['status'] == 'duplicate':
+                    duplicates.append(result['duplicate'])
+                elif result['status'] == 'error':
+                    errors.append(result['error'])
+            except Exception as e:
+                errors.append(ValidationError(row=idx + 1, field=None, message=str(e)))
+
+        for t in transactions:
+            self.db.add(t)
+
+        # Saldo: só confirma se update_balance (lotes segurados aguardam aprovação)
+        if transactions and update_balance:
+            total_amount = sum(t.original_amount for t in transactions)
+            log_balance_change(
+                self.db, account, account.current_balance + total_amount,
+                'import', f'Sync batch {batch.id}: {len(transactions)} txns'
+            )
+
+        batch.imported_records = len(transactions)
+        batch.duplicate_records = len(duplicates)
+        batch.error_records = len(errors)
+        if transactions:
+            dates = [t.date for t in transactions]
+            batch.date_start = min(dates)
+            batch.date_end = max(dates)
+        batch.status = (
+            ImportStatus.COMPLETED_WITH_DUPLICATES if duplicates else ImportStatus.COMPLETED
+        )
+        self.db.commit()
+
+        return ImportResult(
+            batch_id=batch.id,
+            success=True,
+            imported_count=len(transactions),
+            duplicate_count=len(duplicates),
+            error_count=len(errors),
+            errors=errors[:10],
+            duplicates=duplicates[:10],
+            balance_validated=False,
+            balance_matches=True,
+            balance_difference=None,
+        )
+
     async def _process_row(
         self,
         row: Dict[str, Any],
@@ -906,9 +1007,30 @@ class ImportService:
 
         # === Detecção de duplicados multi-camada ===
 
-        # Layer 1: Hash exato (indexado, O(1))
+        # Layer 0: id estável do provedor (Pluggy). Chave determinística — quando a
+        # fonte é Open Finance, a mesma transação sempre traz o mesmo id, então não
+        # dependemos de hash/fuzzy para o período que já veio por API. Complementa (não
+        # substitui) as camadas abaixo, que seguem cobrindo o histórico de arquivo.
+        pluggy_id = row.get("__pluggy_id")
         is_duplicate = False
         existing = None
+        if pluggy_id:
+            existing_pid = self.db.query(Transaction).filter(
+                Transaction.pluggy_transaction_id == pluggy_id
+            ).first()
+            if existing_pid:
+                return {
+                    'status': 'duplicate',
+                    'duplicate': DuplicateTransaction(
+                        row=row_num,
+                        date=effective_date.isoformat(),
+                        description=description_clean,
+                        amount=amount_brl,
+                        existing_id=existing_pid.id,
+                    )
+                }
+
+        # Layer 1: Hash exato (indexado, O(1))
 
         # Para duplicatas intra-arquivo (mesmo hash dentro do mesmo CSV):
         # Não tratar como duplicata — podem ser transações legítimas distintas
@@ -1015,6 +1137,7 @@ class ImportService:
             installment_number=installment_number,
             installment_total=installment_total,
             transaction_hash=trans_hash,
+            pluggy_transaction_id=pluggy_id,
             is_validated=is_validated,
             import_batch_id=batch_id
         )

@@ -36,6 +36,23 @@ class Settings(BaseSettings):
     # Base URL do próprio backend para o agente chamar os endpoints internamente
     INTERNAL_BASE_URL: str = "http://127.0.0.1:8000"
 
+    # --- Open Finance (Pluggy) ---
+    # Credenciais da API (só no backend/Render, nunca no banco/frontend/repo).
+    PLUGGY_CLIENT_ID: str = ""
+    PLUGGY_CLIENT_SECRET: str = ""
+    PLUGGY_BASE_URL: str = "https://api.pluggy.ai"
+
+    # Segredo compartilhado p/ autenticar o cron (Render + GitHub Secrets).
+    SYNC_TOKEN: str = ""
+
+    # --- Notificação por e-mail (resumo da sincronização) ---
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASS: str = ""
+    SMTP_FROM: str = ""
+    SYNC_EMAIL_TO: str = ""
+
     @property
     def cors_origins_list(self) -> List[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]

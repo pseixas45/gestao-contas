@@ -25,6 +25,13 @@ from app.models.investment import (
     RateType,
 )
 from app.models.market_data import MarketIndexCode, MarketIndexRate
+from app.models.external_connection import (
+    ExternalConnection,
+    SyncRun,
+    ConnectionKind,
+    SyncTrigger,
+    SyncRunStatus,
+)
 
 __all__ = [
     "User",
@@ -60,4 +67,9 @@ __all__ = [
     "RateType",
     "MarketIndexCode",
     "MarketIndexRate",
+    "ExternalConnection",
+    "SyncRun",
+    "ConnectionKind",
+    "SyncTrigger",
+    "SyncRunStatus",
 ]

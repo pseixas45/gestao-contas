@@ -1,0 +1,39 @@
+name: Sync Open Finance (Pluggy)
+
+# Dispara a sincronização semanal batendo no backend (Render). O trabalho pesado
+# roda no backend; aqui só fazemos o POST autenticado com o segredo compartilhado.
+on:
+  schedule:
+    # Segunda-feira 09:00 BRT (= 12:00 UTC)
+    - cron: "0 12 * * 1"
+  workflow_dispatch: {}  # permite rodar manualmente pela aba Actions
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Disparar POST /api/v1/sync/run
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          API_URL: ${{ vars.SYNC_API_URL }}
+        run: |
+          set -euo pipefail
+          BASE="${API_URL:-https://gestao-contas-api.onrender.com}"
+          echo "Chamando $BASE/api/v1/sync/run"
+          # Render free pode hibernar: timeout generoso + retries (acorda no 1o request).
+          # --max-time alto porque a sincronização em si pode levar minutos.
+          http_code=$(curl -sS -o /tmp/resp.json -w "%{http_code}" \
+            --retry 5 --retry-delay 30 --retry-connrefused \
+            --connect-timeout 60 --max-time 600 \
+            -X POST "$BASE/api/v1/sync/run" \
+            -H "X-Sync-Token: $SYNC_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}')
+          echo "HTTP $http_code"
+          echo "--- resposta ---"
+          cat /tmp/resp.json || true
+          echo
+          if [ "$http_code" -ge 400 ]; then
+            echo "::error::sync/run retornou $http_code"
+            exit 1
+          fi
