@@ -168,13 +168,14 @@ class SyncService:
         Se o Pluggy barrar o refresh por frequência (409 — updates permitidos a cada
         ~1h), seguimos com os dados já disponíveis em vez de falhar. No cron semanal
         isso não ocorre; protege execuções manuais em sequência."""
+        # O refresh é "best effort": alguns itens não aceitam atualização via API
+        # (ex.: MeuPluggy — atualizado no meu.pluggy.ai; retorna 400) ou barram por
+        # frequência (409). Em qualquer falha de refresh, seguimos com os dados já
+        # disponíveis; o status real é validado pelo get_item abaixo.
         try:
             await self.client.refresh_item(item_id)
         except PluggyError as e:
-            if "409" in str(e) or "FREQUENCY" in str(e).upper():
-                logger.info("Refresh do item %s barrado por frequência; usando dados atuais.", item_id)
-            else:
-                raise
+            logger.info("Refresh do item %s não aplicado (%s); usando dados atuais.", item_id, str(e)[:120])
         waited = 0
         item = await self.client.get_item(item_id)
         while item.get("status") not in _TERMINAL_STATUSES and waited < ITEM_UPDATE_TIMEOUT_S:
