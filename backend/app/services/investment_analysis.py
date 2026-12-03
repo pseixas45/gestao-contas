@@ -844,10 +844,20 @@ def get_asset_yield_series(
     # valor por (asset_id, ym): soma de posições do ativo no snapshot do mês
     ym_of_snap = {s.id: s.snapshot_date.strftime("%Y-%m") for s in snaps}
     months = sorted({ym for ym in ym_of_snap.values()})
+    # Com sync semanal há VÁRIOS snapshots por mês. Para o valor mensal por ativo,
+    # usar só o ÚLTIMO snapshot de cada conta no mês — senão as posições de todas as
+    # fotos do mês seriam somadas e o patrimônio ficaria multiplicado.
+    _repr_snap_ids = set()
+    _last_snap_per_acc_ym: Dict[Tuple[int, str], int] = {}
+    for s in snaps:  # já ordenados por snapshot_date asc -> o último sobrescreve
+        _last_snap_per_acc_ym[(s.account_id, s.snapshot_date.strftime("%Y-%m"))] = s.id
+    _repr_snap_ids = set(_last_snap_per_acc_ym.values())
     asset_meta: Dict[int, Dict[str, Any]] = {}
     value_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     vinv_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(dict)  # value_invested por (asset, ym)
     for p in positions:
+        if p.snapshot_id not in _repr_snap_ids:
+            continue  # ignora snapshots intermediários do mês (mantém só o último)
         aid = p.asset_id
         ym = ym_of_snap[p.snapshot_id]
         value_by_asset_ym[aid][ym] += p.value or Decimal("0")
