@@ -198,6 +198,14 @@ class SyncService:
         # pluggy_transaction_id cuida da sobreposição do período pós-marco.
         txns = await self.client.list_transactions(conn.pluggy_account_id)
         total_fetched = len(txns)
+        # Excluir transações FUTURAS (data > hoje): bancos como o Itaú compartilham
+        # Pix agendado e débitos automáticos programados como transações com data
+        # futura — ainda não aconteceram e não compõem o saldo atual. Mesmo princípio
+        # dos "lançamentos futuros" dos arquivos Itaú.
+        today_iso = date.today().isoformat()
+        future = [t for t in txns if str(t.get("date") or "")[:10] > today_iso]
+        if future:
+            txns = [t for t in txns if str(t.get("date") or "")[:10] <= today_iso]
         cutoff = conn.last_cursor_date
         if cutoff:
             iso = cutoff.isoformat()
@@ -242,6 +250,7 @@ class SyncService:
             "kind": conn.kind.value,
             "batch_id": res.batch_id,
             "fetched": total_fetched,
+            "future_excluded": len(future),
             "cutoff": cutoff.isoformat() if cutoff else None,
             "new": res.imported_count,
             "duplicates": res.duplicate_count,
