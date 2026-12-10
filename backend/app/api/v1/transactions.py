@@ -488,8 +488,10 @@ def update_transaction_category(
         old_category_id=old_category_id
     )
 
-    # Criar regra automática se solicitado
-    if create_rule and transaction.description:
+    # Criar/atualizar regra automaticamente a CADA ajuste manual (aprende sozinho).
+    # O param create_rule é mantido por compatibilidade, mas o default agora é criar
+    # sempre — assim a tabela de regras se atualiza a cada correção do usuário.
+    if transaction.description:
         keyword = _extract_rule_keyword(transaction.description)
         _create_or_update_rule(db, keyword, category_id)
 
