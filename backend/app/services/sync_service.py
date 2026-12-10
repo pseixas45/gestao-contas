@@ -198,6 +198,13 @@ class SyncService:
         # pluggy_transaction_id cuida da sobreposição do período pós-marco.
         txns = await self.client.list_transactions(conn.pluggy_account_id)
         total_fetched = len(txns)
+        # Ingerir só lançamentos CONFIRMADOS (status POSTED). Os PENDING são provisórios:
+        # o banco revisa/consolida depois com NOVO id (ex.: 2 boletos provisórios viram 1
+        # confirmado), e como o id muda o dedup não pega → vira lançamento fantasma e o
+        # saldo fica errado. Só POSTED é estável.
+        pending_excluded = sum(1 for t in txns if str(t.get("status") or "").upper() == "PENDING")
+        if pending_excluded:
+            txns = [t for t in txns if str(t.get("status") or "").upper() != "PENDING"]
         # Excluir transações FUTURAS (data > hoje): bancos como o Itaú compartilham
         # Pix agendado e débitos automáticos programados como transações com data
         # futura — ainda não aconteceram e não compõem o saldo atual. Mesmo princípio
@@ -250,6 +257,7 @@ class SyncService:
             "kind": conn.kind.value,
             "batch_id": res.batch_id,
             "fetched": total_fetched,
+            "pending_excluded": pending_excluded,
             "future_excluded": len(future),
             "cutoff": cutoff.isoformat() if cutoff else None,
             "new": res.imported_count,
