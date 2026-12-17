@@ -852,6 +852,11 @@ def get_asset_yield_series(
     for s in snaps:  # já ordenados por snapshot_date asc -> o último sobrescreve
         _last_snap_per_acc_ym[(s.account_id, s.snapshot_date.strftime("%Y-%m"))] = s.id
     _repr_snap_ids = set(_last_snap_per_acc_ym.values())
+    # Meses em que CADA conta tem snapshot (p/ não tratar "conta sem foto no mês"
+    # como resgate — ex: Itaú/C6 vão só até nov, mas dez existe via XP/OF).
+    acc_has_ym: set = set(_last_snap_per_acc_ym.keys())  # {(account_id, ym)}
+    asset_accounts: Dict[int, set] = defaultdict(set)    # {asset_id: {account_id}}
+
     asset_meta: Dict[int, Dict[str, Any]] = {}
     value_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     vinv_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(dict)  # value_invested por (asset, ym)
@@ -860,6 +865,7 @@ def get_asset_yield_series(
             continue  # ignora snapshots intermediários do mês (mantém só o último)
         aid = p.asset_id
         ym = ym_of_snap[p.snapshot_id]
+        asset_accounts[aid].add(snap_acc[p.snapshot_id])
         value_by_asset_ym[aid][ym] += p.value or Decimal("0")
         if p.value_invested is not None:
             vinv_by_asset_ym[aid][ym] = vinv_by_asset_ym[aid].get(ym, Decimal("0")) + p.value_invested
@@ -905,12 +911,22 @@ def get_asset_yield_series(
         fseries = flows.get(aid, {})
         vinvseries = vinv_by_asset_ym.get(aid, {})
         has_flows = aid in flows          # XP: fluxos vinculados são a fonte
+        acc_set = asset_accounts.get(aid, set())
+        last_ym = max(vseries.keys()) if vseries else None  # último mês com posição
         month_rows: List[Dict[str, Any]] = []
         prev_val: Optional[Decimal] = None
         prev_vinv: Optional[Decimal] = None
         accum = Decimal("1")
         total_yield = Decimal("0")
         for ym in months:
+            # Não estender além do último mês com posição do ativo: evita "resgate
+            # fantasma" quando a carteira só vai até nov mas dez existe (XP/OF) ou
+            # quando o C6 de dez vem do Open Finance sob nomes genéricos.
+            if last_ym and ym > last_ym:
+                break
+            # Se NENHUMA conta do ativo tem snapshot nesse mês (gap no meio), pular.
+            if acc_set and not any((acc, ym) in acc_has_ym for acc in acc_set):
+                continue
             val = vseries.get(ym)
             if has_flows:
                 f = fseries.get(ym)
