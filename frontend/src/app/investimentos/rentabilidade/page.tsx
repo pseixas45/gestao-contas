@@ -29,6 +29,8 @@ interface Metrics {
   totalRs: number;
 }
 
+type SortKey = 'name' | 'value' | 'lastPct' | 'acc12Pct' | 'acc12NetPct' | 'ytdPct' | 'accTotalPct';
+
 /** Métricas do ativo até o mês de referência (a partir da série mensal). */
 function computeMetrics(asset: AssetYieldSeries, refYm: string): Metrics | null {
   const idx = asset.months.findIndex((m) => m.date === refYm);
@@ -207,6 +209,12 @@ export default function RentabilidadePage() {
   const [bankFilter, setBankFilter] = useState('');
   const [rateOp, setRateOp] = useState<'' | 'gt' | 'lt'>('');
   const [rateVal, setRateVal] = useState('');
+  const [sortKey, setSortKey] = useState<SortKey>('value');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const toggleSort = (k: SortKey) => {
+    if (k === sortKey) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else { setSortKey(k); setSortDir(k === 'name' ? 'asc' : 'desc'); }
+  };
   const { data, isLoading } = useQuery({
     queryKey: ['asset-yield'],
     queryFn: () => investmentsApi.assetYield(),
@@ -226,14 +234,20 @@ export default function RentabilidadePage() {
     if (!data) return [];
     const rv = parseFloat(rateVal);
     const rateActive = rateOp && !Number.isNaN(rv);
-    return data.assets
+    const filtered = data.assets
       .filter((a) => !bankFilter || a.bank === bankFilter)
       .filter((a) => !classFilter || a.asset_class === classFilter)
       .map((a) => ({ a, metrics: computeMetrics(a, effectiveYm) }))
       .filter((r): r is { a: AssetYieldSeries; metrics: Metrics } => r.metrics !== null)
-      .filter((r) => !rateActive || (rateOp === 'gt' ? r.metrics.ytdPct > rv : r.metrics.ytdPct < rv))
-      .sort((x, y) => y.metrics.value - x.metrics.value);
-  }, [data, effectiveYm, classFilter, bankFilter, rateOp, rateVal]);
+      .filter((r) => !rateActive || (rateOp === 'gt' ? r.metrics.ytdPct > rv : r.metrics.ytdPct < rv));
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return filtered.sort((x, y) => {
+      const cmp = sortKey === 'name'
+        ? x.a.asset_name.localeCompare(y.a.asset_name, 'pt')
+        : (x.metrics[sortKey] - y.metrics[sortKey]);
+      return cmp * dir;
+    });
+  }, [data, effectiveYm, classFilter, bankFilter, rateOp, rateVal, sortKey, sortDir]);
 
   const alertMonths = (data?.reconciliation || []).filter((r) => r.unlinked_flow > 1000);
 
@@ -363,13 +377,27 @@ export default function RentabilidadePage() {
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200">
                   <tr>
-                    <th className="text-left px-3 py-3 text-xs font-semibold text-slate-500 uppercase">Ativo</th>
-                    <th className="text-right px-3 py-3 text-xs font-semibold text-slate-500 uppercase">Valor</th>
-                    <th className="text-right px-3 py-3 text-xs font-semibold text-slate-500 uppercase">Rend. mês</th>
-                    <th className="text-right px-3 py-3 text-xs font-semibold text-slate-500 uppercase">Acum. 12m</th>
-                    <th className="text-right px-3 py-3 text-xs font-semibold text-slate-500 uppercase" title="Líquida de IR (aprox.)">Líq. 12m</th>
-                    <th className="text-right px-3 py-3 text-xs font-semibold text-slate-500 uppercase">Ano</th>
-                    <th className="text-right px-3 py-3 text-xs font-semibold text-slate-500 uppercase">Total</th>
+                    {([
+                      ['name', 'Ativo', 'left'],
+                      ['value', 'Valor', 'right'],
+                      ['lastPct', 'Rend. mês', 'right'],
+                      ['acc12Pct', 'Acum. 12m', 'right'],
+                      ['acc12NetPct', 'Líq. 12m', 'right'],
+                      ['ytdPct', 'Ano', 'right'],
+                      ['accTotalPct', 'Total', 'right'],
+                    ] as [SortKey, string, 'left' | 'right'][]).map(([key, label, align]) => (
+                      <th
+                        key={key}
+                        onClick={() => toggleSort(key)}
+                        title={key === 'acc12NetPct' ? 'Líquida de IR (aprox.)' : 'Clique para ordenar'}
+                        className={`px-3 py-3 text-xs font-semibold text-slate-500 uppercase cursor-pointer select-none hover:text-slate-700 ${align === 'left' ? 'text-left' : 'text-right'}`}
+                      >
+                        <span className={`inline-flex items-center gap-1 ${align === 'right' ? 'flex-row-reverse' : ''}`}>
+                          {label}
+                          <span className="text-[10px] text-primary-600 w-2">{sortKey === key ? (sortDir === 'asc' ? '▲' : '▼') : ''}</span>
+                        </span>
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
