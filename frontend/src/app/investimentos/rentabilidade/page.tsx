@@ -22,8 +22,8 @@ interface Metrics {
   value: number;
   lastRs: number;
   lastPct: number;
-  acc12Pct: number;
-  acc12NetPct: number;
+  acc12Pct: number | null;    // null se não há 12 meses completos
+  acc12NetPct: number | null;
   ytdPct: number;
   accTotalPct: number;
   totalRs: number;
@@ -46,7 +46,10 @@ function computeMetrics(asset: AssetYieldSeries, refYm: string, basis: Basis): M
   const val = (m: typeof last) => (curve ? (m.curve_value ?? 0) : m.value);
   const ratio = (m: typeof last) => (curve ? (m.curve_yield_ratio ?? 0) : m.yield_ratio);
   const chain = (arr: typeof rows) => arr.reduce((acc, m) => acc * (1 + ratio(m)), 1) - 1;
-  const acc12 = chain(rows.slice(-12));
+  // Só há "12 meses" se existirem 12 meses ANTERIORES de base (13 linhas, pois a
+  // 1ª é baseline com rendimento 0). Senão a coluna mostraria um retorno parcial.
+  const has12 = rows.length >= 13;
+  const acc12 = has12 ? chain(rows.slice(-12)) : null;
   const lastRs = curve ? (idx > 0 ? val(last) - val(asset.months[idx - 1]) : 0) : last.yield_value;
   const totalRs = curve
     ? val(last) - val(rows[0])
@@ -55,8 +58,8 @@ function computeMetrics(asset: AssetYieldSeries, refYm: string, basis: Basis): M
     value: val(last),
     lastRs,
     lastPct: ratio(last) * 100,
-    acc12Pct: acc12 * 100,
-    acc12NetPct: acc12 * (1 - asset.ir_rate) * 100, // líquida (aprox.: IR sobre o ganho)
+    acc12Pct: acc12 == null ? null : acc12 * 100,
+    acc12NetPct: acc12 == null ? null : acc12 * (1 - asset.ir_rate) * 100, // líq. (aprox.: IR s/ ganho)
     ytdPct: chain(rows.filter((m) => m.date.slice(0, 4) === year)) * 100,
     accTotalPct: chain(rows) * 100,
     totalRs,
@@ -274,10 +277,11 @@ export default function RentabilidadePage() {
       .filter((r): r is { a: AssetYieldSeries; metrics: Metrics } => r.metrics !== null)
       .filter((r) => !rateActive || (rateOp === 'gt' ? r.metrics.ytdPct > rv : r.metrics.ytdPct < rv));
     const dir = sortDir === 'asc' ? 1 : -1;
+    const num = (v: number | null) => (v == null ? -Infinity : v); // nulos ao fim
     return filtered.sort((x, y) => {
       const cmp = sortKey === 'name'
         ? x.a.asset_name.localeCompare(y.a.asset_name, 'pt')
-        : (x.metrics[sortKey] - y.metrics[sortKey]);
+        : (num(x.metrics[sortKey]) - num(y.metrics[sortKey]));
       return cmp * dir;
     });
   }, [data, effectiveYm, classFilter, bankFilter, rateOp, rateVal, sortKey, sortDir, basis]);
