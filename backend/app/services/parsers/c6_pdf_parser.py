@@ -58,17 +58,32 @@ class C6PdfParser:
         rent_by_month: Dict[date, Dict[str, Dict[str, Any]]] = {}
 
         with pdfplumber.open(self.file_path) as pdf:
+            all_tables: List[List[List]] = []
             for page in pdf.pages:
-                tables = page.extract_tables() or []
-                for tbl in tables:
-                    if not tbl or len(tbl) < 2:
-                        continue
-                    header = tbl[0]
+                for tbl in page.extract_tables() or []:
+                    if tbl and len(tbl) >= 1:
+                        all_tables.append(tbl)
 
-                    if self._is_position_table(header, tbl):
-                        self._parse_position_table_all_months(tbl, positions_by_month, totals_by_month)
-                    elif self._is_rent_table(header):
-                        self._parse_rent_table_all_months(tbl, rent_by_month)
+        # A tabela "Posição por produto" ocupa 2 páginas: a 1ª tem o cabeçalho com
+        # os meses; a continuação (pág seguinte) NÃO tem cabeçalho. Estabelecemos o
+        # mapeamento idx->mês a partir do cabeçalho e aplicamos a TODOS os fragmentos
+        # de mesma largura (senão a continuação some -> soma << total).
+        month_columns: List[tuple] = []
+        pos_ncols: Optional[int] = None
+        for tbl in all_tables:
+            mc = self._month_columns_from_header(tbl[0])
+            if len(mc) >= 6 and not self._is_rent_table(tbl[0]):
+                month_columns = mc
+                pos_ncols = len(tbl[0])
+                break
+
+        for tbl in all_tables:
+            if len(tbl) < 1:
+                continue
+            if self._is_rent_table(tbl[0]):
+                self._parse_rent_table_all_months(tbl, rent_by_month)
+            elif pos_ncols and len(tbl[0]) == pos_ncols:
+                self._parse_position_rows(tbl, month_columns, positions_by_month, totals_by_month)
 
         # Montar snapshots por mês
         snapshots: List[ParsedSnapshot] = []
@@ -175,14 +190,12 @@ class C6PdfParser:
             last_date = max(positions_by_month.keys())
             positions.extend(positions_by_month[last_date])
 
-    def _parse_position_table_all_months(self, tbl: List[List], positions_by_month: Dict[date, List[ParsedPosition]], totals_by_month: Optional[Dict[date, Decimal]] = None):
-        """Extrai posições de TODOS os meses da tabela."""
+    def _month_columns_from_header(self, header: List) -> List[tuple]:
+        """Mapeia índices de coluna -> data (último dia do mês) a partir de um
+        cabeçalho com células 'MMM/AA'."""
         import calendar
-        header = tbl[0]
-
-        # Mapear índices de coluna -> data do snapshot
-        month_columns: List[tuple] = []  # (idx, date)
-        for idx, cell in enumerate(header):
+        month_columns: List[tuple] = []
+        for idx, cell in enumerate(header or []):
             cell_str = str(cell or "").strip().upper()
             m = re.match(r"([A-Z]{3})/(\d{2})", cell_str)
             if m:
@@ -190,81 +203,95 @@ class C6PdfParser:
                 year = 2000 + int(m.group(2))
                 if month_num:
                     last_day = calendar.monthrange(year, month_num)[1]
-                    snap_date = date(year, month_num, last_day)
-                    month_columns.append((idx, snap_date))
+                    month_columns.append((idx, date(year, month_num, last_day)))
+        return month_columns
 
+    def _parse_position_rows(self, tbl: List[List], month_columns: List[tuple],
+                             positions_by_month: Dict[date, List[ParsedPosition]],
+                             totals_by_month: Optional[Dict[date, Decimal]] = None):
+        """Processa linhas de um fragmento da tabela de posição usando um mapeamento
+        de colunas pré-estabelecido (lida com a continuação sem cabeçalho na pág 5)."""
         if not month_columns:
             return
-
-        for row in tbl[1:]:
+        for row in tbl:
             if not row:
                 continue
-
-            name = self._clean_name(row[0])
-            if not name:
+            # pular a própria linha de cabeçalho (meses)
+            if self._month_columns_from_header(row):
                 continue
+            self._parse_position_row(row, month_columns, positions_by_month, totals_by_month)
 
-            name_lower = name.lower()
-            # Capturar totais da linha de subtotal (Renda Fixa, Total, etc.)
-            if name_lower in ("total", "renda fixa", "renda variavel", "renda variável", "total geral"):
-                if totals_by_month is not None:
-                    for col_idx, snap_date in month_columns:
-                        if col_idx >= len(row):
-                            continue
-                        cell = str(row[col_idx] or "").strip()
-                        m_val = re.search(r"R?\$?\s*([\d.][\d.,]*)", cell)
-                        if m_val:
-                            val = parse_money(m_val.group(1))
-                            if val and val > 0:
-                                # Usar o maior total encontrado (ex: "Renda Fixa" inclui tudo)
-                                if snap_date not in totals_by_month or val > totals_by_month[snap_date]:
-                                    totals_by_month[snap_date] = val
+    def _parse_position_table_all_months(self, tbl: List[List], positions_by_month: Dict[date, List[ParsedPosition]], totals_by_month: Optional[Dict[date, Decimal]] = None):
+        """Extrai posições de TODOS os meses da tabela (deriva colunas do cabeçalho)."""
+        month_columns = self._month_columns_from_header(tbl[0])
+        if not month_columns:
+            return
+        for row in tbl[1:]:
+            self._parse_position_row(row, month_columns, positions_by_month, totals_by_month)
+
+    def _parse_position_row(self, row: List, month_columns: List[tuple],
+                            positions_by_month: Dict[date, List[ParsedPosition]],
+                            totals_by_month: Optional[Dict[date, Decimal]] = None):
+        """Processa UMA linha de produto, criando uma posição por mês com valor."""
+        if not row:
+            return
+        name = self._clean_name(row[0])
+        if not name:
+            return
+
+        name_lower = name.lower()
+        # Linha de subtotal (Renda Fixa, Total, etc.) -> captura total do mês
+        if name_lower in ("total", "renda fixa", "renda variavel", "renda variável", "total geral"):
+            if totals_by_month is not None:
+                for col_idx, snap_date in month_columns:
+                    if col_idx >= len(row):
+                        continue
+                    m_val = re.search(r"R?\$?\s*([\d.][\d.,]*)", str(row[col_idx] or "").strip())
+                    if m_val:
+                        val = parse_money(m_val.group(1))
+                        if val and val > 0 and (snap_date not in totals_by_month or val > totals_by_month[snap_date]):
+                            totals_by_month[snap_date] = val
+            return
+
+        asset_class = self._classify_product(name)
+        rate_index, rate_spread, rate_type = self._detect_rate_from_name(name)
+
+        for col_idx, snap_date in month_columns:
+            if col_idx >= len(row):
                 continue
+            cell = str(row[col_idx] or "").strip()
+            if not cell or cell == "-":
+                continue
+            m_val = re.search(r"R?\$?\s*([\d.][\d.,]*)", cell)
+            if not m_val:
+                continue
+            value = parse_money(m_val.group(1))
+            if not value or value <= 0:
+                continue
+            m_pct = re.search(r"\(([\d,]+)%\)", cell)
+            alloc = parse_pct(m_pct.group(1) + "%") if m_pct else None
 
-            asset_class = self._classify_product(name)
-            rate_index, rate_spread, rate_type = self._detect_rate_from_name(name)
-
-            for col_idx, snap_date in month_columns:
-                if col_idx >= len(row):
-                    continue
-                cell = str(row[col_idx] or "").strip()
-                if not cell or cell == "-":
-                    continue
-
-                m_val = re.search(r"R?\$?\s*([\d.][\d.,]*)", cell)
-                if not m_val:
-                    continue
-                value = parse_money(m_val.group(1))
-                if not value or value <= 0:
-                    continue
-
-                m_pct = re.search(r"\(([\d,]+)%\)", cell)
-                alloc = parse_pct(m_pct.group(1) + "%") if m_pct else None
-
-                if snap_date not in positions_by_month:
-                    positions_by_month[snap_date] = []
-
-                positions_by_month[snap_date].append(ParsedPosition(
-                    name=name,
-                    name_normalized=normalize_name(name),
-                    asset_class=asset_class,
-                    value=value,
-                    value_invested=None,
-                    value_gross=None,
-                    value_net=None,
-                    quantity=None,
-                    allocation_pct=alloc,
-                    yield_net_pct=None,
-                    yield_gross_pct=None,
-                    yield_value=None,
-                    yield_month_value=None,
-                    maturity_date=None,
-                    contracted_rate=None,
-                    rate_index=rate_index,
-                    rate_spread=rate_spread,
-                    rate_type=rate_type,
-                    application_date=None,
-                ))
+            positions_by_month.setdefault(snap_date, []).append(ParsedPosition(
+                name=name,
+                name_normalized=normalize_name(name),
+                asset_class=asset_class,
+                value=value,
+                value_invested=None,
+                value_gross=None,
+                value_net=None,
+                quantity=None,
+                allocation_pct=alloc,
+                yield_net_pct=None,
+                yield_gross_pct=None,
+                yield_value=None,
+                yield_month_value=None,
+                maturity_date=None,
+                contracted_rate=None,
+                rate_index=rate_index,
+                rate_spread=rate_spread,
+                rate_type=rate_type,
+                application_date=None,
+            ))
 
     def _parse_rent_table(self, tbl: List[List], rent_table: Dict[str, Dict]):
         """Extrai rentabilidade por produto (último mês apenas, compatibilidade)."""
@@ -319,7 +346,13 @@ class C6PdfParser:
                     rent_by_month[snap_date][name_norm] = {"month_pct": month_pct}
 
     def _clean_name(self, cell: Any) -> str:
-        """Limpa nome de produto (remove \n e espaços extras)."""
+        """Limpa e CANONICALIZA nome de produto C6.
+
+        O C6 (a) quebra palavras com espaço de forma instável entre meses
+        ("Prefi xado", "Excl usivo", "Como didade") e (b) muda o esquema de nome
+        entre versões do relatório ("CDB C6 Exclusivo Prefixado 4 anos" vs
+        "CDB PRE - C6 4 Anos"). Sem canonicalizar, o mesmo CDB vira vários assets.
+        """
         if not cell:
             return ""
         name = str(cell).replace("\n", " ")
@@ -329,6 +362,27 @@ class C6PdfParser:
             name = name.encode("latin-1").decode("utf-8")
         except (UnicodeDecodeError, UnicodeEncodeError):
             pass
+
+        # (a) juntar quebras de palavra conhecidas (o ponto de quebra varia por mês)
+        for pat, rep in (
+            (r"Excl\s+usivo", "Exclusivo"), (r"Prefi\s+xado", "Prefixado"),
+            (r"Prefixa\s+do", "Prefixado"), (r"Pref\s+ixado", "Prefixado"),
+            (r"Como\s+didade", "Comodidade"), (r"\bBan\s+k\b", "Bank"),
+            (r"P[óo]s-?\s*fix\s*ad([ao])", r"Pós-fixad\1"),
+            (r"IPCA\s*\+", "IPCA+"), (r"Di\s*[áa]ria", "Diária"),
+        ):
+            name = re.sub(pat, rep, name, flags=re.IGNORECASE)
+        # normalizar "N ano"/"N anos" -> "N anos" (singular/plural instável)
+        name = re.sub(r"(\d+)\s+anos?\b", r"\1 anos", name, flags=re.IGNORECASE)
+        name = re.sub(r"\s+", " ", name).strip()
+
+        # (b) mapear esquema "CDB PRE/IPCA - C6 N Anos" -> nome canônico "Exclusivo"
+        m = re.match(r"CDB\s+PRE\s*-\s*C6\s+(\d+)\s+Anos?", name, re.IGNORECASE)
+        if m:
+            return f"CDB C6 Exclusivo Prefixado {m.group(1)} anos"
+        m = re.match(r"CDB\s+IPCA\s*-\s*C6\s+(\d+)\s+Anos?", name, re.IGNORECASE)
+        if m:
+            return f"CDB C6 Exclusivo IPCA+ Pós-fixado {m.group(1)} anos"
         return name
 
     def _classify_product(self, name: str) -> AssetClassCode:

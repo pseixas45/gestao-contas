@@ -358,113 +358,80 @@ class ItauExtratoMensalParser:
         return positions
 
     def _parse_previdencia(self, pages_text: List[str]) -> List[ParsedPosition]:
-        """Extrai planos de previdência."""
-        positions = []
-        in_prev = False
+        """Extrai planos de previdência.
 
+        Cada plano = 2 linhas:
+          header: "<plano> Vgbl/Pgbl N saldo bruto DD/MM/AA saldo bruto DD/MM/AA"
+          valor : "<FUNDO SUBJACENTE> CNPJ: NN.NNN.../NNNN-NN R$<anterior> R$<atual>"
+        O saldo do mês é a ÚLTIMA coluna R$ (a segunda data do header).
+
+        Detecta os planos pelo par (saldo bruto + Vgbl/Pgbl) direto — sem estado de
+        seção, que antes parava em "Credito" (casava com "Cr"+"dito") e perdia fundos.
+        Valores só de padrões "R$<num>" (ignora dígitos do CNPJ).
+        """
+        positions: List[ParsedPosition] = []
+        all_lines: List[str] = []
         for text in pages_text:
-            lines = text.split("\n")
+            all_lines.extend(text.split("\n"))
 
-            for idx, line in enumerate(lines):
-                # Detectar seção
-                if "Previd" in line and "saldo bruto" in line.lower():
-                    in_prev = True
-                    continue
+        seen: set = set()
+        for idx, line in enumerate(all_lines):
+            if "saldo bruto" not in line.lower():
+                continue
+            if not re.search(r"\b(vgbl|pgbl)\b", line, re.IGNORECASE):
+                continue
 
-                if not in_prev:
-                    continue
+            plan_name = re.sub(r"\s+", " ", line.split("saldo")[0]).strip()
+            if len(plan_name) < 5:
+                continue
 
-                # Fim da seção
-                if "Indicadores de mercado" in line or "Cr" in line and "dito" in line:
-                    in_prev = False
-                    continue
+            val_line = all_lines[idx + 1] if idx + 1 < len(all_lines) else ""
+            values = [v for v in (parse_money(m) for m in re.findall(r"R\$\s*([\d.,]+)", val_line)) if v is not None]
+            if not values:
+                continue
 
-                # Detectar plano: "Nome Do Plano saldo bruto 31/03/26 saldo bruto 30/04/26"
-                if "saldo bruto" in line.lower() and ("Vgbl" in line or "Pgbl" in line or "Prev" in line):
-                    plan_name = line.split("saldo")[0].strip()
-                    if not plan_name or len(plan_name) < 5:
-                        continue
+            value = values[-1]                                   # saldo atual (coluna do mês)
+            value_ant = values[-2] if len(values) >= 2 else None
 
-                    # Próxima linha: CNPJ e valores
-                    cnpj_line = lines[idx + 1] if idx + 1 < len(lines) else ""
-                    money_strs = re.findall(r"R?\$?\s*([\d.,]+)", cnpj_line)
-                    values = []
-                    for ms in money_strs:
-                        v = parse_money(ms)
-                        if v is not None:
-                            values.append(v)
+            # dedup intra-arquivo (plano pode repetir entre páginas)
+            key = (normalize_name(plan_name), str(value))
+            if key in seen:
+                continue
+            seen.add(key)
 
-                    if len(values) < 2:
-                        continue
+            # Rendimento explícito "Rendimento R$: X" (senão atual - anterior)
+            yield_month = (value - value_ant) if value_ant is not None else None
+            for j in range(idx + 2, min(idx + 18, len(all_lines))):
+                rm = re.search(r"Rendimento R\$:\s*(-?[\d.,]+)", all_lines[j])
+                if rm:
+                    y = parse_money(rm.group(1))
+                    if y is not None:
+                        yield_month = y
+                    break
+                if "saldo bruto" in all_lines[j].lower():
+                    break
 
-                    value = values[-1]  # saldo atual
-                    value_gross = value
-
-                    # Tipo VGBL/PGBL
-                    plan_type = "VGBL" if "Vgbl" in plan_name or "VGBL" in plan_name else "PGBL"
-
-                    # Buscar rendimento
-                    yield_month = None
-                    yield_month_pct = None
-                    quantity = None
-
-                    for check_idx in range(idx + 2, min(idx + 20, len(lines))):
-                        check_line = lines[check_idx]
-
-                        if "Rendimento R$" in check_line:
-                            nums = re.findall(r"(-?[\d.,]+)", check_line)
-                            for n in nums:
-                                v = parse_money(n)
-                                if v is not None:
-                                    yield_month = v
-                                    break
-
-                        # Rentabilidade do mês
-                        if re.search(r"abr\s+2026|jan\s+2026|fev\s+2026|mar\s+2026", check_line, re.IGNORECASE):
-                            pcts = re.findall(r"(-?\d+[,.]?\d+)%", check_line)
-                            if pcts:
-                                yield_month_pct = parse_pct(pcts[0] + "%")
-
-                        # Cotas
-                        if "SaldoAtual" in check_line:
-                            nums = re.findall(r"[\d.,]+", check_line)
-                            if len(nums) >= 3:
-                                try:
-                                    quantity = Decimal(nums[-1].replace(",", "."))
-                                except Exception:
-                                    pass
-
-                        # Próximo plano
-                        if check_line.strip().startswith("Itau ") and "saldo bruto" in check_line:
-                            break
-                        if "Indicadores" in check_line:
-                            break
-
-                    # Se não encontrou rendimento explícito, calcular
-                    if yield_month is None and len(values) >= 2:
-                        yield_month = values[-1] - values[-2]  # atual - anterior
-
-                    positions.append(ParsedPosition(
-                        name=plan_name,
-                        name_normalized=normalize_name(plan_name),
-                        asset_class=AssetClassCode.PREVIDENCIA,
-                        value=value,
-                        value_invested=None,
-                        value_gross=value_gross,
-                        value_net=None,  # Previdência: tributação só no resgate
-                        quantity=quantity,
-                        allocation_pct=None,
-                        yield_net_pct=None,
-                        yield_gross_pct=yield_month_pct,
-                        yield_value=None,
-                        yield_month_value=yield_month,
-                        maturity_date=None,
-                        contracted_rate=None,
-                        rate_index=None,
-                        rate_spread=None,
-                        rate_type=None,
-                        application_date=None,
-                    ))
+            positions.append(ParsedPosition(
+                name=plan_name,
+                name_normalized=normalize_name(plan_name),
+                asset_class=AssetClassCode.PREVIDENCIA,
+                value=value,
+                value_invested=None,
+                value_gross=value,
+                value_net=None,  # Previdência: tributação só no resgate
+                quantity=None,
+                allocation_pct=None,
+                yield_net_pct=None,
+                yield_gross_pct=None,
+                yield_value=None,
+                yield_month_value=yield_month,
+                maturity_date=None,
+                contracted_rate=None,
+                rate_index=None,
+                rate_spread=None,
+                rate_type=None,
+                application_date=None,
+            ))
 
         return positions
 
