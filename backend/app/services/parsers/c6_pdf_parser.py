@@ -383,6 +383,9 @@ class C6PdfParser:
         m = re.match(r"CDB\s+IPCA\s*-\s*C6\s+(\d+)\s+Anos?", name, re.IGNORECASE)
         if m:
             return f"CDB C6 Exclusivo IPCA+ Pós-fixado {m.group(1)} anos"
+        m = re.match(r"CDB\s+POS\s*-\s*C6\s+(\d+)\s+Anos?", name, re.IGNORECASE)
+        if m:
+            return f"CDB C6 Exclusivo Pós-fixado {m.group(1)} anos"
         return name
 
     def _classify_product(self, name: str) -> AssetClassCode:
