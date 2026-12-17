@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 from app.services.parsers.base import (
     ParsedPosition, ParsedSnapshot,
     parse_money, parse_pct, parse_date_br, normalize_name, detect_asset_class,
+    parse_rate_spec,
 )
 
 FILENAME_DATE_RE = re.compile(r"_(\d{2})_(\d{2})_(\d{4})")
@@ -119,9 +120,21 @@ class XPXlsxParser:
             app_date = self._col_date(r, col_map, ("data aplicação", "data aplicacao"))
             if app_date is not None:
                 pos["application_date"] = app_date
-            rate = self._col_raw(r, col_map, ("taxa a mercado", "rentabilidade a mercado"))
+            # Taxa: preferir a CONTRATADA (de compra) à de mercado — é estável e
+            # serve de chave de identidade do título (tipo+venc+taxa). Excluir
+            # "saldo" p/ não pegar a coluna de valor "Saldo na taxa de compra".
+            rate = self._col_raw(
+                r, col_map,
+                ("rentabilidade de compra", "rentabilidade a mercado", "taxa a mercado"),
+                exclude=("saldo",),
+            )
             if rate:
-                pos["contracted_rate"] = rate
+                pos["contracted_rate"] = str(rate).strip()
+                idx, spread, rtype = parse_rate_spec(rate)
+                if idx is not None:
+                    pos["rate_index"] = idx
+                    pos["rate_spread"] = spread
+                    pos["rate_type"] = rtype
             positions.append(pos)
 
         total_value = sum((p["value"] for p in positions), Decimal("0"))

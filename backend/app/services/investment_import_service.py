@@ -20,6 +20,10 @@ from app.models import (
 )
 from app.models.import_batch import ImportStatus, FileType
 from app.services.parsers import XPPdfParser, XPXlsxParser, ItauExtratoMensalParser, C6PdfParser
+from app.services.parsers.base import (
+    normalize_name, parse_rate_spec, tesouro_type, tesouro_identity, canonical_tesouro_name,
+    prev_rotating_canonical,
+)
 
 
 class InvestmentImportService:
@@ -171,24 +175,12 @@ class InvestmentImportService:
         # Criar posições e assets
         imported = 0
         for pos_data in data["positions"]:
-            # Buscar/criar Asset
-            asset = (
-                self.db.query(Asset)
-                .filter(Asset.name_normalized == pos_data["name_normalized"])
-                .first()
-            )
-            if not asset:
-                cls = class_cache.get(pos_data.get("asset_class"))
-                if not cls:
-                    continue
-                asset = Asset(
-                    name=pos_data["name"],
-                    name_normalized=pos_data["name_normalized"],
-                    asset_class_id=cls.id,
-                )
-                self.db.add(asset)
-                self.db.flush()
-            else:
+            # Buscar/criar Asset (identidade canônica p/ Tesouro: tipo+venc+taxa;
+            # fallback por name_normalized para os demais)
+            asset, created = self._find_or_create_asset(pos_data, class_cache)
+            if asset is None:
+                continue
+            if not created:
                 # Atualizar classe se mudou (ex: corrigido de pos_fixado para inflacao)
                 new_cls = class_cache.get(pos_data.get("asset_class"))
                 if new_cls and asset.asset_class_id != new_cls.id:
@@ -237,6 +229,90 @@ class InvestmentImportService:
             "replaced": replaced,
             "batch_id": batch.id,
         }
+
+    def _find_or_create_asset(self, pos_data: dict, class_cache):
+        """Resolve o Asset de uma posição.
+
+        Para títulos do Tesouro Direto usa a identidade estável (tipo + vencimento
+        + taxa contratada), imune à renomeação que a XP faz a cada mês. Para os
+        demais ativos mantém o matching por `name_normalized`.
+
+        Retorna (asset, created) — created=True se um novo Asset foi criado.
+        """
+        name = pos_data["name"]
+        maturity = pos_data.get("maturity_date")
+        # Taxa: do parser, ou derivada do rótulo/nome
+        index = pos_data.get("rate_index")
+        spread = pos_data.get("rate_spread")
+        rtype = pos_data.get("rate_type")
+        if index is None or spread is None:
+            index, spread, rtype = parse_rate_spec(pos_data.get("contracted_rate"), name)
+
+        ident = tesouro_identity(name, maturity, spread)
+        if ident is not None:
+            ttype = ident[0]
+            # Candidatos pelo vencimento; casa por tipo + taxa (tolerância 0,005)
+            candidates = (
+                self.db.query(Asset)
+                .filter(Asset.maturity_date == maturity)
+                .all()
+            )
+            for a in candidates:
+                if (tesouro_type(a.name) == ttype and a.rate_spread is not None
+                        and abs(float(a.rate_spread) - float(spread)) < 0.005):
+                    return a, False
+            # Não existe ainda → cria com nome canônico estável
+            cls = class_cache.get(pos_data.get("asset_class"))
+            if not cls:
+                return None, False
+            cname = canonical_tesouro_name(ttype, maturity, index, spread)
+            asset = Asset(
+                name=cname,
+                name_normalized=normalize_name(cname),
+                asset_class_id=cls.id,
+                maturity_date=maturity,
+                rate_index=index,
+                rate_spread=spread,
+                rate_type=rtype,
+            )
+            self.db.add(asset)
+            self.db.flush()
+            return asset, True
+
+        # Previdência Itaú: casar pelo nome SEM o sufixo numérico rotativo
+        prev_canon = prev_rotating_canonical(name)
+        if prev_canon:
+            nn = normalize_name(prev_canon)
+            asset = self.db.query(Asset).filter(Asset.name_normalized == nn).first()
+            if asset:
+                return asset, False
+            cls = class_cache.get(pos_data.get("asset_class"))
+            if not cls:
+                return None, False
+            asset = Asset(name=prev_canon, name_normalized=nn, asset_class_id=cls.id)
+            self.db.add(asset)
+            self.db.flush()
+            return asset, True
+
+        # Fallback: matching por nome normalizado
+        asset = (
+            self.db.query(Asset)
+            .filter(Asset.name_normalized == pos_data["name_normalized"])
+            .first()
+        )
+        if asset:
+            return asset, False
+        cls = class_cache.get(pos_data.get("asset_class"))
+        if not cls:
+            return None, False
+        asset = Asset(
+            name=name,
+            name_normalized=pos_data["name_normalized"],
+            asset_class_id=cls.id,
+        )
+        self.db.add(asset)
+        self.db.flush()
+        return asset, True
 
     def _update_asset_rate(self, asset: Asset, pos_data: dict):
         """Atualiza campos de taxa no Asset se novos dados disponíveis."""

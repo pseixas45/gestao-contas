@@ -190,3 +190,116 @@ def detect_asset_class(label: str) -> Optional[AssetClassCode]:
         if k in s:
             return v
     return None
+
+
+# ============================================================
+# Identidade canônica de títulos do Tesouro Direto
+# ------------------------------------------------------------
+# A XP reescreve o nome do título a cada mês ("NTN-B Principal - MAI/2035
+# IPCA+7,05" -> "NTN-B Principal - MAI/2035" -> "NTN-B Principal - IPC-A +").
+# Matching por nome cria asset novo a cada renomeação (over-split) ou funde
+# títulos diferentes quando o nome perde o detalhe (over-merge). A identidade
+# ESTÁVEL de um título do Tesouro é (tipo + vencimento + taxa contratada).
+# ============================================================
+
+_MESES_PT = ["JAN", "FEV", "MAR", "ABR", "MAI", "JUN",
+             "JUL", "AGO", "SET", "OUT", "NOV", "DEZ"]
+
+
+def parse_rate_spec(*texts: Any):
+    """Extrai (RateIndex, spread Decimal, RateType) de rótulos de taxa.
+
+    Aceita 'IPCA+7,05', 'IPC-A + 7,05%', 'IPCA + 7,5', '100% CDI', 'CDI+2'.
+    Retorna (None, None, None) se não reconhecer.
+    """
+    for t in texts:
+        if not t:
+            continue
+        s = str(t).upper()
+        s = s.replace("IPC-A", "IPCA").replace("IGP-M", "IGPM")
+        s = s.replace(" ", "").replace("%", "")
+        # Índices de inflação / aditivos: IPCA+7,05, IGPM+5
+        m = re.search(r"(IPCA|IGPM)\+?(\d+(?:[.,]\d+)?)", s)
+        if m:
+            idx = RateIndex.IPCA if m.group(1) == "IPCA" else RateIndex.IGPM
+            return idx, Decimal(m.group(2).replace(",", ".")), RateType.SPREAD
+        # Percentual do CDI: 100%CDI / 100CDI
+        m = re.search(r"(\d+(?:[.,]\d+)?)CDI", s)
+        if m:
+            return RateIndex.CDI, Decimal(m.group(1).replace(",", ".")), RateType.PERCENTAGE
+        # CDI + spread: CDI+2
+        m = re.search(r"CDI\+(\d+(?:[.,]\d+)?)", s)
+        if m:
+            return RateIndex.CDI, Decimal(m.group(1).replace(",", ".")), RateType.SPREAD
+        # Prefixado: PRE 12,5 / 12,5% a.a.
+        m = re.search(r"PRE\D*(\d+(?:[.,]\d+)?)", s)
+        if m:
+            return RateIndex.PRE, Decimal(m.group(1).replace(",", ".")), RateType.SPREAD
+    return None, None, None
+
+
+def tesouro_type(name: str) -> Optional[str]:
+    """Classifica um título do Tesouro pelo nome (tolerante a variações).
+
+    'NTN-B Principal - MAI/2035' / 'NTNB PRINC mai/2035' -> 'NTN-B Principal'
+    'NTN-B - AGO/2040' (com juros) -> 'NTN-B'
+    Retorna None se não for Tesouro Direto (debênture, CRI, ação, fundo...).
+    """
+    if not name:
+        return None
+    s = normalize_name(name)
+    if re.search(r"NTN-?B\s*PRINC", s):
+        return "NTN-B Principal"
+    if re.search(r"NTN-?B", s):
+        return "NTN-B"
+    if re.search(r"NTN-?F", s):
+        return "NTN-F"
+    if re.search(r"\bLTN\b", s):
+        return "LTN"
+    if re.search(r"\bLFT\b", s):
+        return "LFT"
+    return None
+
+
+def canonical_tesouro_name(ttype: str, maturity: date,
+                           index: Optional[RateIndex], spread: Optional[Decimal]) -> str:
+    """Nome canônico estável: 'NTN-B Principal MAI/2035 (IPCA+7,05%)'."""
+    mlabel = f"{_MESES_PT[maturity.month - 1]}/{maturity.year}"
+    if index is not None and spread is not None:
+        rate = f"{index.value}+{spread:.2f}".replace(".", ",") + "%"
+        return f"{ttype} {mlabel} ({rate})"
+    return f"{ttype} {mlabel}"
+
+
+_PREV_RE = re.compile(r"\b(VGBL|PGBL|FLEXPREV)\b")
+
+
+def prev_rotating_canonical(name: str) -> Optional[str]:
+    """Identidade estável de fundo de previdência Itaú com sufixo numérico rotativo.
+
+    O Itaú rotaciona o número final do nome do fundo a cada mês (ex: "Itau Person
+    Kinea Acoes Vgbl 6" -> "...Vgbl 2" -> "...Vgbl 4"), o que faz o matching por
+    nome criar um asset novo por mês. A identidade estável é o nome SEM o sufixo
+    numérico final. Retorna esse nome; None se não for previdência c/ sufixo.
+    """
+    if not name:
+        return None
+    s = name.strip()
+    if not re.search(r"\s\d+$", s):          # sem número solto no fim
+        return None
+    if not _PREV_RE.search(normalize_name(s)):  # precisa ser previdência
+        return None
+    return re.sub(r"\s+\d+\s*$", "", s).strip()
+
+
+def tesouro_identity(name: str, maturity: Optional[date],
+                     spread: Optional[Decimal]) -> Optional[tuple]:
+    """Chave de identidade estável do título, ou None se não aplicável.
+
+    Só retorna chave quando há tipo de Tesouro + vencimento + taxa — os três
+    campos necessários para distinguir lotes (ex: dois MAI/2035 a 7,05% e 7,50%).
+    """
+    ttype = tesouro_type(name)
+    if ttype and maturity is not None and spread is not None:
+        return (ttype, maturity, round(float(spread), 2))
+    return None
