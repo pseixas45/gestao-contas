@@ -21,6 +21,7 @@ from app.models import (
     BankAccount, Bank, AssetClass, AssetClassCode, Asset,
     InvestmentSnapshot, InvestmentPosition, InvestmentGoal, GoalType,
 )
+from app.models.investment import RateType
 
 
 def _safe_div(num: Decimal, den: Decimal) -> Decimal:
@@ -996,6 +997,42 @@ def get_asset_yield_series(
             "months": month_rows,
         })
 
+    # ---- Valor na curva (taxa contratada) mês a mês, p/ a visão "Curva" ----
+    # Para títulos de RF com taxa, projeta o carrego na taxa contratada a partir
+    # do 1º valor observado (âncora). Permite ver a rentabilidade teórica na curva
+    # em vez da marcação a mercado (que oscila). Null quando não há taxa.
+    import calendar as _cal
+    from app.services.curve_value_service import CurveValueService
+    curve_svc = CurveValueService(db)
+    rate_assets = {
+        a.id: a for a in db.query(Asset).filter(
+            Asset.id.in_([x["asset_id"] for x in assets_out] or [-1]),
+            Asset.rate_index.isnot(None), Asset.application_date.isnot(None)).all()
+    }
+    for a in assets_out:
+        asset = rate_assets.get(a["asset_id"])
+        if not asset or not a["months"]:
+            continue
+        anchor = Decimal(str(a["months"][0]["value"]))
+        prev_curve: Optional[float] = None
+        for m in a["months"]:
+            y, mo = int(m["date"][:4]), int(m["date"][5:7])
+            ref_d = date(y, mo, _cal.monthrange(y, mo)[1])
+            try:
+                c = curve_svc.calculate_curve_value(
+                    anchor, asset.application_date, ref_d, asset.rate_index,
+                    asset.rate_spread or Decimal("0"), asset.rate_type or RateType.PERCENTAGE)
+            except Exception:
+                c = None
+            cv = float(c) if c else None
+            m["curve_value"] = cv
+            m["curve_yield_ratio"] = (cv / prev_curve - 1) if (cv and prev_curve) else 0.0
+            if cv:
+                prev_curve = cv
+        cvals = [m["curve_value"] for m in a["months"] if m.get("curve_value")]
+        a["curve_current"] = cvals[-1] if cvals else None
+        a["curve_accum_pct"] = round((cvals[-1] / cvals[0] - 1) * 100, 2) if len(cvals) >= 2 else None
+
     assets_out.sort(key=lambda a: -a["current_value"])
 
     # Reconciliação: rendimento total por ativo por mês + magnitude de fluxos
@@ -1092,3 +1129,120 @@ def evaluate_goal_progress(
         return {"current": 0.0, "progress_pct": 0.0}
 
     return {"current": 0.0, "progress_pct": 0.0}
+
+
+# ============================================================
+# Renda Fixa — visão de preço de compra / valor na curva
+# ============================================================
+# Títulos de RF (CDB, NTN-B, debênture, CRI/CRA, LCA...) carregados até o
+# vencimento rendem a taxa contratada. Para esses, faz mais sentido ver o quanto
+# estão rendendo (sobre o preço de compra / na curva) do que só o preço de
+# mercado, que oscila com a marcação.
+
+_RF_CLASSES = ("inflacao", "pre_fixado", "pos_fixado", "renda_fixa")
+_BOND_RE = None  # compilado sob demanda
+
+
+def _is_rf_bond(name: str) -> bool:
+    """Heurística: é um TÍTULO de renda fixa (não um fundo RF)."""
+    import re as _re
+    if not name:
+        return False
+    up = name.upper()
+    # fundos: contêm FI/FIC/FIF/FEEDER/FIM/FIRF/FIDC...
+    if _re.search(r"\b(FIC|FIF|FIDC|FEEDER|FIRF|FIM|FUNDO)\b", up) or up.endswith(" FII"):
+        # exceção: nomes de título que contenham "FI" por acaso — raro
+        if not _re.search(r"\b(CDB|NTN|LTN|LFT|DEB|CRI|CRA|LCA|LCI|TESOURO)\b", up):
+            return False
+    return bool(_re.search(r"\b(CDB|NTN|LTN|LFT|DEB|DEBENTURE|CRI|CRA|LCA|LCI|TESOURO|COMODIDADE)\b", up))
+
+
+def get_fixed_income_view(db: Session, reference_date: Optional[date] = None) -> List[Dict[str, Any]]:
+    """Por título de RF: preço de compra (aplicado), valor de mercado, valor na
+    curva (taxa contratada) e rendimento desde a compra.
+
+    - aplicado = value_invested da última posição (capital), senão 1º valor observado
+    - mercado  = valor da última posição (marcação)
+    - curva    = CurveValueService(aplicado, data_aplicação, ref, taxa) quando há taxa
+    - rendimento = mercado − aplicado + cupons; % sobre o aplicado
+    - premio_mercado = mercado/curva − 1 (quanto o mercado foge da curva)
+    """
+    from app.services.curve_value_service import CurveValueService
+    from app.models.investment import RateType
+
+    acc_ids = [a.id for a in db.query(BankAccount).filter(
+        BankAccount.account_type == "INVESTMENT", BankAccount.is_active == True)]  # noqa: E712
+    if not acc_ids:
+        return []
+
+    rows = (
+        db.query(
+            Asset.id, Asset.name, InvestmentSnapshot.snapshot_date,
+            InvestmentPosition.value, InvestmentPosition.value_invested,
+        )
+        .join(InvestmentPosition, InvestmentPosition.asset_id == Asset.id)
+        .join(InvestmentSnapshot, InvestmentSnapshot.id == InvestmentPosition.snapshot_id)
+        .join(AssetClass, AssetClass.id == Asset.asset_class_id)
+        .filter(InvestmentSnapshot.account_id.in_(acc_ids),
+                InvestmentPosition.value > 0)
+        .order_by(Asset.id, InvestmentSnapshot.snapshot_date)
+        .all()
+    )
+    # agrupar por asset
+    by_asset: Dict[int, List] = defaultdict(list)
+    for r in rows:
+        by_asset[r[0]].append(r)
+
+    # só classes de RF
+    rf_asset_ids = {
+        a.id for a in db.query(Asset).join(AssetClass).filter(
+            AssetClass.code.in_([AssetClassCode(c) for c in _RF_CLASSES]))
+    }
+
+    flows = _asset_flows_by_month(db)
+    svc = CurveValueService(db)
+    ref = reference_date or date.today()
+
+    out: List[Dict[str, Any]] = []
+    for aid, recs in by_asset.items():
+        if aid not in rf_asset_ids:
+            continue
+        asset = db.get(Asset, aid)
+        if not asset or not _is_rf_bond(asset.name):
+            continue
+        first, last = recs[0], recs[-1]
+        invested = float(last[4]) if last[4] else float(first[3])
+        market = float(last[3])
+        cupom = float(sum((m["cupom"] for m in flows.get(aid, {}).values()), Decimal("0")))
+        rend = market - invested + cupom
+        rend_pct = (rend / invested * 100) if invested else 0.0
+
+        curve = None
+        if asset.rate_index and asset.application_date and last[4]:
+            c = svc.calculate_curve_value(
+                value_invested=Decimal(str(last[4])),
+                application_date=asset.application_date,
+                reference_date=ref,
+                rate_index=asset.rate_index,
+                rate_spread=asset.rate_spread or Decimal("0"),
+                rate_type=asset.rate_type or RateType.PERCENTAGE,
+            )
+            curve = float(c) if c else None
+
+        out.append({
+            "asset_id": aid,
+            "asset_name": asset.name,
+            "contracted_rate": format_contracted_rate(asset),
+            "application_date": asset.application_date.isoformat() if asset.application_date else None,
+            "maturity_date": asset.maturity_date.isoformat() if asset.maturity_date else None,
+            "invested": round(invested, 2),
+            "market_value": round(market, 2),
+            "curve_value": round(curve, 2) if curve is not None else None,
+            "coupons": round(cupom, 2),
+            "yield_value": round(rend, 2),
+            "yield_pct": round(rend_pct, 2),
+            "market_vs_curve_pct": round((market / curve - 1) * 100, 2) if curve else None,
+        })
+
+    out.sort(key=lambda x: -x["market_value"])
+    return out

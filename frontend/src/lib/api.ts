@@ -945,6 +945,8 @@ export interface AssetYieldMonth {
   yield_value: number;
   yield_pct: number;
   yield_ratio: number;
+  curve_value?: number | null;
+  curve_yield_ratio?: number;
 }
 
 export interface AssetYieldSeries {
@@ -961,6 +963,8 @@ export interface AssetYieldSeries {
   current_value: number;
   yield_total_value: number;
   yield_accum_pct: number;
+  curve_current?: number | null;
+  curve_accum_pct?: number | null;
   months: AssetYieldMonth[];
 }
 
