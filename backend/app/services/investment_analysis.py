@@ -311,7 +311,10 @@ def _monthly_flows(db: Session) -> Dict[str, Dict[str, Decimal]]:
         elif cat == CAT_JUROS:
             f["juros"] += amt
     for f in flows.values():
-        f["aporte"] = f["aplic_abs"] - f["resg_net"]
+        # Aporte = dinheiro NOVO. Subtrai o Rendimento (cupom/juros recebido) porque
+        # ele, quando reaplicado, entra como "Aplicação" (COMPRA) — mas é rendimento,
+        # não aporte. Reciclagem (resgatou e recomprou) já se anula em aplic−resg.
+        f["aporte"] = f["aplic_abs"] - f["resg_net"] - f["rend"]
     return flows
 
 
@@ -323,8 +326,10 @@ def get_investment_series(
     Por mês (data = fim do mês de cada snapshot):
       - total_value: patrimônio (contas Carteira + XP Global)
       - variacao:    total_value(m) − total_value(m−1)
-      - aporte:      |Aplicação| − Resgate_líquido do mês  (item 2; taxas reduzem o resgate)
-      - yield_value: variacao − aporte + Rendimento(21) − |Juros(14)|  (item 3)
+      - aporte:      |Aplicação| − Resgate_líquido − Rendimento do mês
+                     (dinheiro NOVO: cupom/juros reaplicado é rendimento, não aporte;
+                      reciclagem resgate→recompra se anula em aplic−resg)
+      - yield_value: variacao − aporte − |Juros(14)|  (rendimento; fecha var=aporte+rend)
       - yield_pct:   yield_value / total_value(m−1)  (rentab. do mês)
       - total_invested: capital acumulado ("Aportado") = base + Σ aportes (item 6)
     """
@@ -354,8 +359,10 @@ def get_investment_series(
             aportado_cum = v  # base = patrimônio inicial
         else:
             variacao = v - prev_v
-            # Juros (cat 14) é despesa lançada negativa → subtrai o módulo
-            yield_value = variacao - aporte + rend_cat - abs(juros)
+            # Rendimento NÃO entra aqui porque já está embutido no aporte (que o
+            # subtrai). Assim fecha limpo: variação = aporte + rendimento.
+            # Juros (cat 14) é despesa lançada negativa → subtrai o módulo.
+            yield_value = variacao - aporte - abs(juros)
             yield_ratio = float(yield_value / prev_v) if prev_v else 0.0
             aportado_cum = aportado_cum + aporte
 
