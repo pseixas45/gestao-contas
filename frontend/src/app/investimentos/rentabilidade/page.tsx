@@ -300,6 +300,29 @@ export default function RentabilidadePage() {
     [data],
   );
 
+  // Total da seleção: valor somado + rentabilidade ponderada pelo valor.
+  const totals = useMemo(() => {
+    if (!rows.length) return null;
+    const value = rows.reduce((s, r) => s + r.metrics.value, 0);
+    const wavg = (pick: (m: Metrics) => number | null) => {
+      let num = 0, den = 0;
+      for (const r of rows) {
+        const p = pick(r.metrics);
+        if (p != null) { num += r.metrics.value * p; den += r.metrics.value; }
+      }
+      return den ? num / den : null;
+    };
+    return {
+      value,
+      lastPct: wavg((m) => m.lastPct),
+      acc12Pct: wavg((m) => m.acc12Pct),
+      acc12NetPct: wavg((m) => m.acc12NetPct),
+      ytdPct: wavg((m) => m.ytdPct),
+      ytdNetPct: wavg((m) => m.ytdNetPct),
+      accTotalPct: wavg((m) => m.accTotalPct),
+    };
+  }, [rows]);
+
   const alertMonths = (data?.reconciliation || []).filter((r) => r.unlinked_flow > 1000);
 
   return (
@@ -478,6 +501,20 @@ export default function RentabilidadePage() {
                     <AssetRow key={a.asset_id} a={a} refYm={effectiveYm} metrics={metrics} basis={basis} />
                   ))}
                 </tbody>
+                {totals && (
+                  <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-semibold text-slate-700">
+                    <tr>
+                      <td className="px-3 py-3">Total ({rows.length}) · ponderado por valor</td>
+                      <td className="px-3 py-3 text-right tabular-nums">{formatCurrency(totals.value)}</td>
+                      <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.lastPct)}`}>{fmtPct(totals.lastPct)}</td>
+                      <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.acc12Pct)}`}>{fmtPct(totals.acc12Pct)}</td>
+                      <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.acc12NetPct)}`}>{fmtPct(totals.acc12NetPct)}</td>
+                      <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.ytdPct)}`}>{fmtPct(totals.ytdPct)}</td>
+                      <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.ytdNetPct)}`}>{fmtPct(totals.ytdNetPct)}</td>
+                      <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.accTotalPct)}`}>{fmtPct(totals.accTotalPct)}</td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             )}
           </CardContent>
