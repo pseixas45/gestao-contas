@@ -82,10 +82,13 @@ def calculate_ir_renda_fixa(days_held: int, gross_yield: Decimal, iof: Optional[
     return (base * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def is_ir_exempt(asset_name: str, asset_class: Optional[AssetClassCode] = None) -> bool:
+def is_ir_exempt(asset_name: str, asset_class: Optional[AssetClassCode] = None,
+                 rate_index: Optional[object] = None) -> bool:
     """Verifica se o investimento é isento de IR.
 
-    Isentos: LCA, LCI, debêntures incentivadas, FII (dividendos para PF).
+    Isentos p/ PF: LCA, LCI, CRA, CRI, debêntures incentivadas (infra, Lei 12.431)
+    e FII (dividendos). `rate_index` ajuda a identificar a debênture incentivada
+    (as de infra são tipicamente IPCA+).
     """
     name_upper = (asset_name or "").upper()
 
@@ -93,17 +96,24 @@ def is_ir_exempt(asset_name: str, asset_class: Optional[AssetClassCode] = None) 
     if "LCA " in name_upper or "LCI " in name_upper or name_upper.startswith("LCA") or name_upper.startswith("LCI"):
         return True
 
-    # Debêntures incentivadas (infraestrutura) - marcadas como "DEB FLU"
-    # Na XP, debêntures incentivadas aparecem como "DEB FLU U"
-    if "DEB FLU" in name_upper:
-        return True
-
     # CRA e CRI são isentos para PF
     if name_upper.startswith("CRA ") or name_upper.startswith("CRI "):
         return True
 
-    # FII dividendos (nota: ganho de capital em FII tem 20% IR)
-    # Para simplificar, consideramos FII como isento (dividendos)
+    # Debêntures incentivadas (infraestrutura, Lei 12.431) → isentas de IR p/ PF.
+    # Na XP vêm marcadas "DEB FLU"; nos demais extratos vêm "DEB <EMISSOR>".
+    # Heurística: debênture IPCA+ é incentivada (quase toda infra de PF é IPCA+).
+    if "DEB FLU" in name_upper:
+        return True
+    if name_upper.startswith("DEB "):
+        ri = getattr(rate_index, "value", rate_index)
+        if ri is not None and str(ri).upper() == "IPCA":
+            return True
+
+    # FII: dividendos isentos p/ PF (ganho de capital na venda tem 20%, mas aqui
+    # tratamos a posição marcada como isenta — não há realização).
+    if asset_class == AssetClassCode.FII:
+        return True
 
     return False
 
@@ -114,6 +124,7 @@ def estimate_net_value(
     days_held: int,
     asset_name: str = "",
     asset_class: Optional[AssetClassCode] = None,
+    rate_index: Optional[object] = None,
 ) -> Decimal:
     """Estima valor líquido após IR e IOF.
 
@@ -135,7 +146,7 @@ def estimate_net_value(
         return value_gross  # Sem rendimento, sem imposto
 
     # Verificar isenção
-    if is_ir_exempt(asset_name, asset_class):
+    if is_ir_exempt(asset_name, asset_class, rate_index):
         return value_gross  # Isento de IR
 
     # Previdência

@@ -322,7 +322,8 @@ class _SnapshotCache:
             else:
                 days = 1000  # desconhecido → assume longo prazo (faixa 15%)
             cls = a.asset_class.code if (a and a.asset_class and a.asset_class.code) else None
-            base = estimate_net_value(base, inv, days, a.name if a else "", cls)
+            base = estimate_net_value(base, inv, days, a.name if a else "", cls,
+                                      a.rate_index if a else None)
 
         memo[key] = base
         return base
@@ -494,7 +495,11 @@ def get_portfolio_overview(
     Se reference_date for informado, calcula para aquela data (em vez do último snapshot).
     """
     cache = cache or _SnapshotCache(db, account_id)
-    series = get_investment_series(db, cache, marking=marking, tax=tax)
+    # Patrimônio/variação/aporte vêm SEMPRE do bruto (só a marcação os muda); o
+    # imposto (líquido) afeta só rendimento/rentabilidade. O patrimônio líquido
+    # tem card próprio ("Valor Líquido pós-IR").
+    series = get_investment_series(db, cache, marking=marking, tax=TAX_GROSS)
+    yseries = series if tax == TAX_GROSS else get_investment_series(db, cache, marking=marking, tax=TAX_NET)
 
     if not series:
         return {
@@ -518,6 +523,8 @@ def get_portfolio_overview(
         point = series[-1]
     target_ym = point["date"][:7]
     target_date = date.fromisoformat(point["date"])
+    # Ponto de rendimento (líquido se tax=net): mesma data na série de imposto
+    ypoint = next((s for s in yseries if s["date"] == point["date"]), point)
 
     # Composição das contas nesse mês (patrimônio por conta)
     accounts_summary = []
@@ -530,11 +537,11 @@ def get_portfolio_overview(
                 break
         if chosen:
             acc = cache.accounts_by_id.get(acc_id)
-            if marking == MARKING_MARKET and tax == TAX_GROSS:
-                acc_val = float(chosen.total_value or 0)
+            if marking == MARKING_MARKET:
+                acc_val = float(chosen.total_value or 0)  # patrimônio por conta = bruto
             else:
                 acc_val = float(sum(
-                    (cache.value_position(p, chosen.snapshot_date, marking, tax)
+                    (cache.value_position(p, chosen.snapshot_date, marking, TAX_GROSS)
                      for p in cache.positions_by_snapshot.get(chosen.id, [])),
                     Decimal("0"),
                 ))
@@ -545,32 +552,35 @@ def get_portfolio_overview(
                 "total_value": acc_val,
             })
 
-    ytd = _ytd_return_pct(series, target_ym)
-    # Acumulado no ano (R$) até o mês de referência: soma os fluxos/rendimento do ano.
+    ytd = _ytd_return_pct(yseries, target_ym)  # rentabilidade % (líquida se tax=net)
+    # Acumulado no ano (R$) até o mês de referência. Patrimônio/variação/aporte do
+    # BRUTO; rendimento (value/caixa/marcação) da série de imposto (yseries).
     year = target_ym[:4]
     ytd_pts = [s for s in series if s["date"][:4] == year and s["date"][:7] <= target_ym]
+    yytd_pts = [s for s in yseries if s["date"][:4] == year and s["date"][:7] <= target_ym]
     ytd_change = sum((s["variacao"] for s in ytd_pts), 0.0)
     ytd_contribution = sum((s["aporte"] for s in ytd_pts), 0.0)
-    ytd_yield_value = sum((s["yield_value"] for s in ytd_pts), 0.0)
-    ytd_yield_cash = sum((s.get("yield_cash", 0.0) for s in ytd_pts), 0.0)
-    ytd_yield_market = sum((s.get("yield_market", 0.0) for s in ytd_pts), 0.0)
+    ytd_yield_value = sum((s["yield_value"] for s in yytd_pts), 0.0)
+    ytd_yield_cash = sum((s.get("yield_cash", 0.0) for s in yytd_pts), 0.0)
+    ytd_yield_market = sum((s.get("yield_market", 0.0) for s in yytd_pts), 0.0)
     return {
-        "total_value": point["total_value"],
+        "total_value": point["total_value"],                 # patrimônio BRUTO (marcação)
         "total_invested": point["total_invested"],           # capital aportado acumulado
-        "monthly_change": point["variacao"],                 # (1) Variação no mês
+        "monthly_change": point["variacao"],                 # (1) Variação no mês (bruta)
         "monthly_contribution": point["aporte"],             # (2) Aporte do mês
-        "monthly_yield_value": point["yield_value"],         # (3) Rendimento do mês (R$)
-        "monthly_yield_cash": point.get("yield_cash"),       # (3a) em caixa (cupom/juros)
-        "monthly_yield_market": point.get("yield_market"),   # (3b) marcação a mercado
-        "monthly_yield_pct": point["yield_pct"],             # (3) Rentabilidade do mês (%)
+        "monthly_yield_value": ypoint["yield_value"],        # (3) Rendimento do mês (líq. se tax=net)
+        "monthly_yield_cash": ypoint.get("yield_cash"),      # (3a) em caixa (cupom/juros)
+        "monthly_yield_market": ypoint.get("yield_market"),  # (3b) marcação a mercado
+        "monthly_yield_pct": ypoint["yield_pct"],            # (3) Rentabilidade do mês (%)
         "ytd_change": ytd_change,                            # (1) Variação acumulada no ano (R$)
         "ytd_contribution": ytd_contribution,               # (2) Aporte acumulado no ano (R$)
         "ytd_yield_value": ytd_yield_value,                 # (3) Rendimento acumulado no ano (R$)
         "ytd_yield_cash": ytd_yield_cash,                   # (3a) rendimento em caixa YTD
         "ytd_yield_market": ytd_yield_market,               # (3b) marcação a mercado YTD
         "ytd_yield_pct": ytd,                                # (5) Rentabilidade acumulada no ano (%)
+        "tax": tax,
         # compat: rentabilidade "total" agora reflete o acumulado do ano
-        "yield_value": point["yield_value"],
+        "yield_value": ypoint["yield_value"],
         "yield_pct": ytd,
         "reference_date": target_date.isoformat(),
         "accounts": accounts_summary,

@@ -612,7 +612,10 @@ def get_dashboard(
         ]
 
     cache = analysis._SnapshotCache(db, account_id, account_ids=account_ids)
-    history = analysis.get_history(db, account_id, cache=cache, marking=marking, tax=tax)
+    # Patrimônio (gráfico de evolução) é SEMPRE bruto; só a marcação o muda.
+    history = analysis.get_history(db, account_id, cache=cache, marking=marking, tax="gross")
+    # Série de rendimento segue o imposto (líquida se tax=net) p/ o gráfico de rendimento.
+    yhistory = history if tax == "gross" else analysis.get_history(db, account_id, cache=cache, marking=marking, tax="net")
 
     # (7) Rendimento mensal = item 3 por mês (já calculado na série)
     monthly_yield = [
@@ -624,7 +627,7 @@ def get_dashboard(
             "yield_market": p.get("yield_market"),
             "yield_pct": p["yield_pct"],
         }
-        for p in history
+        for p in yhistory
     ]
 
     # Net value summary (usa posições já carregadas no cache)
@@ -647,7 +650,7 @@ def get_dashboard(
             if v_net_ext:
                 v_net = v_net_ext
             elif v_invested and v_invested > 0:
-                v_net = _est_net(v_gross, v_invested, days, asset.name, asset.asset_class.code if asset.asset_class else None)
+                v_net = _est_net(v_gross, v_invested, days, asset.name, asset.asset_class.code if asset.asset_class else None, asset.rate_index)
             else:
                 v_net = v_gross
             total_gross += v_gross
