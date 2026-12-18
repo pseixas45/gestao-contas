@@ -81,7 +81,7 @@ export default function InvestimentosDashboardPage() {
 
   // net_summary e monthly_yield vêm direto do dashboard (sem queries extras)
   const netValueData = data?.net_summary ? { total_gross: data.net_summary.total_gross, total_net: data.net_summary.total_net, total_ir: data.net_summary.total_ir, positions: [] as any[] } : null;
-  const monthlyYieldData = data?.monthly_yield as { date: string; total_value: number; yield_value: number; yield_pct: number }[] | undefined;
+  const monthlyYieldData = data?.monthly_yield as { date: string; total_value: number; yield_value: number; yield_cash?: number; yield_market?: number; yield_pct: number }[] | undefined;
 
   // Gerar lista de meses disponíveis a partir do histórico
   const availableMonths = data?.history?.map((h) => h.date.substring(0, 7)) || [];
@@ -223,10 +223,14 @@ export default function InvestimentosDashboardPage() {
               <StatCard
                 title="Rendimento do Mês"
                 value={overview.monthly_yield_value != null ? formatCurrency(overview.monthly_yield_value) : '—'}
-                subtitle={overview.monthly_yield_pct != null ? `${overview.monthly_yield_pct >= 0 ? '+' : ''}${overview.monthly_yield_pct.toFixed(2)}%` : '—'}
+                subtitle={
+                  overview.monthly_yield_cash != null && overview.monthly_yield_market != null
+                    ? `Caixa ${formatCompactCurrency(overview.monthly_yield_cash)} · Marcação ${formatCompactCurrency(overview.monthly_yield_market)}`
+                    : (overview.monthly_yield_pct != null ? `${overview.monthly_yield_pct >= 0 ? '+' : ''}${overview.monthly_yield_pct.toFixed(2)}%` : '—')
+                }
                 icon={TrendingUp}
                 color={overview.monthly_yield_value != null && overview.monthly_yield_value >= 0 ? 'emerald' : 'rose'}
-                info="Variação − Aporte + (categoria Rendimento) − |categoria Juros|. % = Rendimento ÷ patrimônio no fechamento do mês anterior (que já inclui os aportes daquele mês)."
+                info="Rendimento = Variação do patrimônio − Aporte − |Juros/IOF|. Quebra: 'Em caixa' = cupom/juros creditado (categoria Rendimento, líq. de Juros); 'Marcação' = valorização das posições que ainda não virou caixa (o resto). % = Rendimento ÷ patrimônio no fechamento do mês anterior."
               />
               <StatCard
                 title="Rentabilidade no Ano"
@@ -333,17 +337,20 @@ export default function InvestimentosDashboardPage() {
                 </CardContent>
               </Card>
 
-              {/* Rendimento Mensal */}
+              {/* Rendimento Mensal — quebra em caixa (cupom/juros) vs marcação a mercado */}
               {monthlyYieldData && monthlyYieldData.length > 1 && (
                 <Card>
                   <CardHeader>
                     <CardTitle>Rendimento Mensal</CardTitle>
+                    <p className="text-xs text-slate-500 mt-1">Em caixa (cupom/juros recebido) + Marcação a mercado (valorização das posições)</p>
                   </CardHeader>
                   <CardContent>
                     <div className="h-72">
                       <ResponsiveContainer width="100%" height="100%">
                         <BarChart data={monthlyYieldData.slice(1).map(d => ({
                           month: formatMonthYear(d.date),
+                          'Em caixa': d.yield_cash ?? 0,
+                          'Marcação': d.yield_market ?? (d.yield_value - (d.yield_cash ?? 0)),
                           Rendimento: d.yield_value,
                           pct: d.yield_pct,
                         }))}>
@@ -355,11 +362,9 @@ export default function InvestimentosDashboardPage() {
                             labelFormatter={(label) => label}
                             contentStyle={{ borderRadius: '12px', border: '1px solid #e2e8f0', fontSize: '13px' }}
                           />
-                          <Bar dataKey="Rendimento" radius={[4, 4, 0, 0]}>
-                            {monthlyYieldData.slice(1).map((d, i) => (
-                              <Cell key={i} fill={d.yield_value >= 0 ? '#10b981' : '#f43f5e'} />
-                            ))}
-                          </Bar>
+                          <Legend wrapperStyle={{ fontSize: '12px' }} />
+                          <Bar dataKey="Em caixa" stackId="y" fill="#0ea5e9" radius={[0, 0, 0, 0]} />
+                          <Bar dataKey="Marcação" stackId="y" fill="#10b981" radius={[4, 4, 0, 0]} />
                         </BarChart>
                       </ResponsiveContainer>
                     </div>

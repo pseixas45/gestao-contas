@@ -614,6 +614,8 @@ def get_dashboard(
             "date": p["date"],
             "total_value": p["total_value"],
             "yield_value": p["yield_value"],
+            "yield_cash": p.get("yield_cash"),
+            "yield_market": p.get("yield_market"),
             "yield_pct": p["yield_pct"],
         }
         for p in history

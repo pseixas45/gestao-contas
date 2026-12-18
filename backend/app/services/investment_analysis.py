@@ -366,6 +366,12 @@ def get_investment_series(
             yield_ratio = float(yield_value / prev_v) if prev_v else 0.0
             aportado_cum = aportado_cum + aporte
 
+        # Quebra do rendimento: em caixa (cupom/juros creditado = cat Rendimento,
+        # líquido da despesa Juros/IOF) vs marcação a mercado (o resto = valorização
+        # das posições que ainda não virou caixa). Soma = yield_value.
+        yield_cash = (rend_cat - abs(juros)) if prev_v is not None else Decimal("0")
+        yield_market = yield_value - yield_cash
+
         series.append({
             "date": d.isoformat(),
             "total_value": float(v),
@@ -373,6 +379,8 @@ def get_investment_series(
             "variacao": float(variacao),
             "aporte": float(aporte),
             "yield_value": float(yield_value),
+            "yield_cash": float(yield_cash),      # rendimento em caixa (cupom/juros líq.)
+            "yield_market": float(yield_market),  # marcação a mercado (valorização)
             "yield_pct": round(yield_ratio * 100, 2),
             "yield_ratio": yield_ratio,  # sem arredondar (p/ acumulado)
         })
@@ -455,6 +463,8 @@ def get_portfolio_overview(
         "monthly_change": point["variacao"],                 # (1) Variação no mês
         "monthly_contribution": point["aporte"],             # (2) Aporte do mês
         "monthly_yield_value": point["yield_value"],         # (3) Rendimento do mês (R$)
+        "monthly_yield_cash": point.get("yield_cash"),       # (3a) em caixa (cupom/juros)
+        "monthly_yield_market": point.get("yield_market"),   # (3b) marcação a mercado
         "monthly_yield_pct": point["yield_pct"],             # (3) Rentabilidade do mês (%)
         "ytd_yield_pct": ytd,                                # (5) Rentabilidade acumulada no ano
         # compat: rentabilidade "total" agora reflete o acumulado do ano
