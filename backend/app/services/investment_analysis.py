@@ -334,8 +334,13 @@ def get_investment_series(
     series: List[Dict[str, Any]] = []
     prev_v: Optional[Decimal] = None
     aportado_cum = Decimal("0")
+    cur_ym = date.today().strftime("%Y-%m")  # mês corrente não fechou
     for d in cache.distinct_dates:
         ym = d.strftime("%Y-%m")
+        if ym >= cur_ym:
+            # Investimentos fecham no fim do mês; o mês corrente (ex: snapshots
+            # semanais do Open Finance) é parcial -> não entra na série mensal.
+            continue
         v = cache.sum_total_at_or_before(d)
         f = flows.get(ym)
         aporte = f["aporte"] if f else Decimal("0")
@@ -844,7 +849,9 @@ def get_asset_yield_series(
 
     # valor por (asset_id, ym): soma de posições do ativo no snapshot do mês
     ym_of_snap = {s.id: s.snapshot_date.strftime("%Y-%m") for s in snaps}
-    months = sorted({ym for ym in ym_of_snap.values()})
+    # Mês corrente não fechou (ex: snapshots semanais de Open Finance) -> excluir.
+    cur_ym = date.today().strftime("%Y-%m")
+    months = sorted({ym for ym in ym_of_snap.values() if ym < cur_ym})
     # Com sync semanal há VÁRIOS snapshots por mês. Para o valor mensal por ativo,
     # usar só o ÚLTIMO snapshot de cada conta no mês — senão as posições de todas as
     # fotos do mês seriam somadas e o patrimônio ficaria multiplicado.
