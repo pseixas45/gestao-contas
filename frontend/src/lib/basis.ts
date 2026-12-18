@@ -2,40 +2,40 @@
 
 // Estado compartilhado de "basis" das telas de investimento:
 // - marking: 'mixed' (curva p/ RF com taxa + mercado p/ o resto) | 'market'
+//   → PERSISTE em localStorage (lembra a última escolha entre sessões).
 // - tax: 'gross' (bruto) | 'net' (líquido de IR/IOF estimado)
-// Persistido em localStorage e sincronizado entre componentes/telas via evento.
+//   → NÃO persiste: sempre ABRE EM BRUTO. Trocar p/ Líquido vale só na sessão
+//     (sincroniza entre telas via evento), e volta a Bruto ao recarregar.
 import { useState, useEffect, useCallback } from 'react';
 
 export type Marking = 'mixed' | 'market';
 export type Tax = 'gross' | 'net';
 
-const KEY = 'inv-basis';
+const MKEY = 'inv-marking';
 const EVT = 'inv-basis-change';
 
-function read(): { marking: Marking; tax: Tax } {
-  if (typeof window === 'undefined') return { marking: 'mixed', tax: 'gross' };
+// Imposto só na sessão (reseta p/ Bruto no reload). Mantido em módulo p/
+// persistir na navegação client-side e sincronizar entre componentes.
+let _tax: Tax = 'gross';
+
+function readMarking(): Marking {
+  if (typeof window === 'undefined') return 'mixed';
   try {
-    const raw = window.localStorage.getItem(KEY);
-    if (raw) {
-      const p = JSON.parse(raw);
-      return {
-        marking: p.marking === 'market' ? 'market' : 'mixed',
-        tax: p.tax === 'net' ? 'net' : 'gross',
-      };
-    }
+    const m = window.localStorage.getItem(MKEY);
+    if (m === 'market' || m === 'mixed') return m;
   } catch {
     /* ignore */
   }
-  return { marking: 'mixed', tax: 'gross' };
+  return 'mixed';
 }
 
 export function useBasis() {
-  // Inicia no padrão (evita mismatch de hidratação); lê o localStorage após montar.
+  // Inicia no padrão (evita mismatch de hidratação); lê o estado após montar.
   const [state, setState] = useState<{ marking: Marking; tax: Tax }>({ marking: 'mixed', tax: 'gross' });
 
   useEffect(() => {
-    setState(read());
-    const sync = () => setState(read());
+    const sync = () => setState({ marking: readMarking(), tax: _tax });
+    sync();
     window.addEventListener(EVT, sync);
     window.addEventListener('storage', sync);
     return () => {
@@ -44,17 +44,19 @@ export function useBasis() {
     };
   }, []);
 
-  const persist = useCallback((next: { marking: Marking; tax: Tax }) => {
+  const setMarking = useCallback((marking: Marking) => {
     try {
-      window.localStorage.setItem(KEY, JSON.stringify(next));
+      window.localStorage.setItem(MKEY, marking);
     } catch {
       /* ignore */
     }
     window.dispatchEvent(new Event(EVT));
   }, []);
 
-  const setMarking = useCallback((marking: Marking) => persist({ ...read(), marking }), [persist]);
-  const setTax = useCallback((tax: Tax) => persist({ ...read(), tax }), [persist]);
+  const setTax = useCallback((tax: Tax) => {
+    _tax = tax;
+    window.dispatchEvent(new Event(EVT));
+  }, []);
 
   return { marking: state.marking, tax: state.tax, setMarking, setTax };
 }
