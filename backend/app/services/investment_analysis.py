@@ -868,11 +868,17 @@ def get_asset_yield_series(
     asset_meta: Dict[int, Dict[str, Any]] = {}
     value_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     vinv_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(dict)  # value_invested por (asset, ym)
+    # Rentabilidade % REPORTADA pelo extrato (ex: C6) — fonte de verdade do
+    # rendimento quando não há fluxo vinculado; o resíduo da variação de saldo
+    # vira aporte/resgate (separa amortização, resgate parcial e aporte extra).
+    rep_pct_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(dict)
     for p in positions:
         if p.snapshot_id not in _repr_snap_ids:
             continue  # ignora snapshots intermediários do mês (mantém só o último)
         aid = p.asset_id
         ym = ym_of_snap[p.snapshot_id]
+        if p.yield_gross_pct is not None:
+            rep_pct_by_asset_ym[aid][ym] = p.yield_gross_pct
         asset_accounts[aid].add(snap_acc[p.snapshot_id])
         value_by_asset_ym[aid][ym] += p.value or Decimal("0")
         if p.value_invested is not None:
@@ -943,16 +949,26 @@ def get_asset_yield_series(
                 cupom = f["cupom"] if f else Decimal("0")
                 aporte = aplic - resg
             else:
-                # Sem fluxo vinculado (Itaú/C6): aporte = Δvalue_invested se houver.
+                # Sem fluxo vinculado (Itaú/C6).
                 f = None
                 cupom = Decimal("0")
-                cur_vinv = vinvseries.get(ym)
-                if cur_vinv is not None and prev_vinv is not None:
-                    aporte = cur_vinv - prev_vinv
+                rep = rep_pct_by_asset_ym.get(aid, {}).get(ym)
+                if rep is not None and prev_val is not None and prev_val > 0 and val is not None:
+                    # Rendimento = saldo anterior × % reportado; o resíduo da
+                    # variação de saldo é aporte/resgate (amortização, resgate
+                    # parcial, aporte extra) — NÃO rendimento. Corrige os saltos
+                    # (ex: C6 Exclusivo +17k = aporte) e as quedas (amortização
+                    # da CRI MRV, resgate do +Comodidade) viravam rendimento.
+                    yield_rep = prev_val * rep / Decimal("100")
+                    aporte = val - prev_val - yield_rep
                 else:
-                    aporte = Decimal("0")
-                if cur_vinv is not None:
-                    prev_vinv = cur_vinv
+                    cur_vinv = vinvseries.get(ym)
+                    if cur_vinv is not None and prev_vinv is not None:
+                        aporte = cur_vinv - prev_vinv
+                    else:
+                        aporte = Decimal("0")
+                    if cur_vinv is not None:
+                        prev_vinv = cur_vinv
             # valor corrente: se não há posição no mês mas houve antes, usa 0
             # (ativo resgatado); se nunca houve, pula até aparecer.
             if val is None and prev_val is None and not f and aporte == 0:
