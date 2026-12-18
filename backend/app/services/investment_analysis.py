@@ -155,7 +155,8 @@ def _compute_yield_and_contribution(
 # ============================================================
 
 def value_position_at(pos: "InvestmentPosition", ref_date: date,
-                      marking: str, tax: str, curve_svc=None) -> Decimal:
+                      marking: str, tax: str, curve_svc=None,
+                      cost_basis: Optional[Decimal] = None) -> Decimal:
     """Valor de UMA posição na data segundo a marcação e o imposto.
 
     - marking='mixed': usa valor na curva (taxa contratada) p/ ativos de RF com
@@ -163,6 +164,8 @@ def value_position_at(pos: "InvestmentPosition", ref_date: date,
     - tax='net': desconta IR/IOF estimado sobre o ganho (reusa tax_calculator,
       com isenções corretas de LCA/LCI/CRA/CRI/debênture incentivada/FII).
     `curve_svc` (CurveValueService) é opcional; criado on-demand se mixed for pedido.
+    `cost_basis` é um PROXY de custo (ex: 1º valor observado do ativo) usado p/
+    estimar o IR quando `value_invested` falta — senão o líquido ficaria = bruto.
     """
     a = pos.asset
     base = pos.value or Decimal("0")
@@ -190,14 +193,17 @@ def value_position_at(pos: "InvestmentPosition", ref_date: date,
 
     if tax == TAX_NET and base > 0:
         from app.utils.tax_calculator import estimate_net_value
-        inv = invested if invested else base  # sem invested → sem ganho → sem imposto
-        if a and a.application_date:
-            days = max((ref_date - a.application_date).days, 0)
-        else:
-            days = 1000  # desconhecido → assume longo prazo (faixa 15%)
-        cls = a.asset_class.code if (a and a.asset_class and a.asset_class.code) else None
-        base = estimate_net_value(base, inv, days, a.name if a else "", cls,
-                                  a.rate_index if a else None)
+        # Custo: value_invested real; senão o proxy (1º valor observado); senão
+        # não há como estimar o ganho → fica bruto (não taxa).
+        inv = invested or (cost_basis if (cost_basis and cost_basis > 0) else None)
+        if inv and inv > 0:
+            if a and a.application_date:
+                days = max((ref_date - a.application_date).days, 0)
+            else:
+                days = 1000  # desconhecido → assume longo prazo (faixa 15%)
+            cls = a.asset_class.code if (a and a.asset_class and a.asset_class.code) else None
+            base = estimate_net_value(base, inv, days, a.name if a else "", cls,
+                                      a.rate_index if a else None)
 
     return base
 
@@ -295,6 +301,33 @@ class _SnapshotCache:
         # Datas distintas em que houve snapshot (qualquer conta)
         self.distinct_dates: List[date] = sorted({s.snapshot_date for s in self.snapshots})
 
+        # Proxy de custo p/ IR quando falta value_invested: 1º valor observado de
+        # cada ativo + total por (snapshot, ativo) p/ ratear entre posições do
+        # mesmo ativo. Snapshots já ordenados por data asc.
+        self.first_value_by_asset: Dict[int, Decimal] = {}
+        self._asset_total_by_snap: Dict[Tuple[int, int], Decimal] = {}
+        for s in self.snapshots:
+            per_asset: Dict[int, Decimal] = defaultdict(lambda: Decimal("0"))
+            for p in self.positions_by_snapshot.get(s.id, []):
+                if p.asset_id is not None:
+                    per_asset[p.asset_id] += p.value or Decimal("0")
+            for aid, tot in per_asset.items():
+                self._asset_total_by_snap[(s.id, aid)] = tot
+                if tot > 0 and aid not in self.first_value_by_asset:
+                    self.first_value_by_asset[aid] = tot
+
+    def _cost_proxy(self, pos: InvestmentPosition) -> Optional[Decimal]:
+        """Custo-proxy p/ uma posição sem value_invested = fração do 1º valor
+        observado do ativo (rateado pela participação da posição no ativo)."""
+        fv = self.first_value_by_asset.get(pos.asset_id)
+        if not fv or fv <= 0:
+            return None
+        at = self._asset_total_by_snap.get((pos.snapshot_id, pos.asset_id))
+        pv = pos.value or Decimal("0")
+        if at and at > 0 and pv:
+            return fv * (pv / at)
+        return fv
+
     def latest_per_account(self) -> List[Tuple[BankAccount, Optional[InvestmentSnapshot]]]:
         return [(acc, self._latest_by_account.get(acc.id)) for acc in self.accounts]
 
@@ -342,7 +375,10 @@ class _SnapshotCache:
         key = (pos.id, ref_date, marking, tax)
         if key in memo:
             return memo[key]
-        val = value_position_at(pos, ref_date, marking, tax, self._curve_service())
+        cost = None
+        if tax == TAX_NET and not (pos.value_invested and pos.value_invested > 0):
+            cost = self._cost_proxy(pos)  # proxy só quando falta value_invested
+        val = value_position_at(pos, ref_date, marking, tax, self._curve_service(), cost_basis=cost)
         memo[key] = val
         return val
 

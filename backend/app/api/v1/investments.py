@@ -346,10 +346,8 @@ def list_current_positions(
     parser trouxe (referência)."""
     from sqlalchemy.orm import selectinload, joinedload
     from sqlalchemy import func as sqlfunc
-    from app.services.curve_value_service import CurveValueService
     marking = marking if marking in ("mixed", "market") else "mixed"
     tax = tax if tax in ("gross", "net") else "gross"
-    _curve = CurveValueService(db)
 
     # 1. Buscar contas
     acc_q = db.query(BankAccount)
@@ -391,11 +389,15 @@ def list_current_positions(
         .all()
     )
 
+    # Cache (histórico) p/ valorar por basis COM proxy de custo no líquido.
+    # Construído DEPOIS da query de posições p/ não "noload" o identity map.
+    _vcache = analysis._SnapshotCache(db, account_id)
+
     result = []
     for snap in snaps:
         acc = acc_map.get(snap.account_id)
         for p in snap.positions:
-            val = analysis.value_position_at(p, snap.snapshot_date, marking, tax, _curve)
+            val = _vcache.value_position(p, snap.snapshot_date, marking, tax)
             result.append(InvestmentPositionResponse(
                 id=p.id,
                 asset_id=p.asset_id,
@@ -641,31 +643,20 @@ def get_dashboard(
         for p in yhistory
     ]
 
-    # Net value summary (usa posições já carregadas no cache)
+    # Net value summary — MESMO motor (cache.value_position) p/ bater com /posicoes.
+    # Bruto/líquido na marcação do request; IR = bruto − líquido (proxy quando falta invested).
     net_summary = None
     try:
-        from app.utils.tax_calculator import estimate_net_value as _est_net
-        from datetime import date as _date
-        today = _date.today()
+        snap_date_by_id = {s.id: s.snapshot_date for s in cache._latest_by_account.values()}
         total_gross = Decimal("0")
         total_net = Decimal("0")
         pos_count = 0
         for pos in cache.latest_positions:
-            asset = pos.asset
-            if not asset:
+            if not pos.asset:
                 continue
-            v_gross = pos.value_gross or pos.value or Decimal("0")
-            v_invested = pos.value_invested
-            v_net_ext = pos.value_net
-            days = (today - asset.application_date).days if asset.application_date else 999
-            if v_net_ext:
-                v_net = v_net_ext
-            elif v_invested and v_invested > 0:
-                v_net = _est_net(v_gross, v_invested, days, asset.name, asset.asset_class.code if asset.asset_class else None, asset.rate_index)
-            else:
-                v_net = v_gross
-            total_gross += v_gross
-            total_net += v_net
+            ref_d = snap_date_by_id.get(pos.snapshot_id) or date.today()
+            total_gross += cache.value_position(pos, ref_d, marking, "gross")
+            total_net += cache.value_position(pos, ref_d, marking, "net")
             pos_count += 1
         net_summary = {"total_gross": float(total_gross), "total_net": float(total_net), "total_ir": float(total_gross - total_net), "positions_count": pos_count}
     except Exception:
