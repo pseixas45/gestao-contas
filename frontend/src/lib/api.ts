@@ -1065,11 +1065,13 @@ export const investmentsApi = {
   },
 
   // Analyses
-  dashboard: async (accountId?: number, month?: string, bankId?: number): Promise<InvestmentDashboard> => {
+  dashboard: async (accountId?: number, month?: string, bankId?: number, marking?: string, tax?: string): Promise<InvestmentDashboard> => {
     const params: Record<string, any> = {};
     if (accountId) params.account_id = accountId;
     if (month) params.month = month;
     if (bankId) params.bank_id = bankId;
+    if (marking) params.marking = marking;
+    if (tax) params.tax = tax;
     const response = await api.get('/investments/dashboard', { params });
     return response.data;
   },

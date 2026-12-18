@@ -23,6 +23,12 @@ from app.models import (
 )
 from app.models.investment import RateType
 
+# Visão de marcação e de imposto (seletores das telas de investimento)
+MARKING_MARKET = "market"   # valor a mercado (snapshot)
+MARKING_MIXED = "mixed"     # curva p/ RF com taxa contratada, mercado p/ o resto
+TAX_GROSS = "gross"
+TAX_NET = "net"             # líquido de IR/IOF estimado
+
 
 def _safe_div(num: Decimal, den: Decimal) -> Decimal:
     if not den or den == 0:
@@ -266,6 +272,79 @@ class _SnapshotCache:
                 total += chosen.total_invested
         return total
 
+    # ---- Valoração por "basis" (marcação × imposto) --------------------------
+    def _curve_service(self):
+        """CurveValueService lazy (só instancia quando a visão mista é pedida)."""
+        if getattr(self, "_curve_svc", None) is None:
+            from app.services.curve_value_service import CurveValueService
+            self._curve_svc = CurveValueService(self.db)
+        return self._curve_svc
+
+    def value_position(self, pos: InvestmentPosition, ref_date: date,
+                       marking: str, tax: str) -> Decimal:
+        """Valor de UMA posição na data, segundo a marcação e o imposto.
+
+        - marking='mixed': usa valor na curva (taxa contratada) p/ ativos de RF
+          com taxa+data+valor_investido; senão fica a mercado (acreção já embutida).
+        - tax='net': desconta IR/IOF estimado sobre o ganho (reusa tax_calculator).
+        """
+        memo = getattr(self, "_val_memo", None)
+        if memo is None:
+            memo = self._val_memo = {}
+        key = (pos.id, ref_date, marking, tax)
+        if key in memo:
+            return memo[key]
+
+        a = pos.asset
+        base = pos.value or Decimal("0")
+        invested = pos.value_invested if (pos.value_invested and pos.value_invested > 0) else None
+
+        if marking == MARKING_MIXED and a and a.rate_index and a.application_date and invested:
+            try:
+                c = self._curve_service().calculate_curve_value(
+                    value_invested=invested,
+                    application_date=a.application_date,
+                    reference_date=ref_date,
+                    rate_index=a.rate_index,
+                    rate_spread=a.rate_spread or Decimal("0"),
+                    rate_type=a.rate_type or RateType.PERCENTAGE,
+                )
+            except Exception:
+                c = None
+            if c and c > 0:
+                base = c
+
+        if tax == TAX_NET and base > 0:
+            from app.utils.tax_calculator import estimate_net_value
+            inv = invested if invested else base  # sem invested → sem ganho → sem imposto
+            if a and a.application_date:
+                days = max((ref_date - a.application_date).days, 0)
+            else:
+                days = 1000  # desconhecido → assume longo prazo (faixa 15%)
+            cls = a.asset_class.code if (a and a.asset_class and a.asset_class.code) else None
+            base = estimate_net_value(base, inv, days, a.name if a else "", cls)
+
+        memo[key] = base
+        return base
+
+    def sum_total_basis(self, target_date: date, marking: str, tax: str) -> Decimal:
+        """Patrimônio na data somando cada posição na marcação/imposto pedidos."""
+        if marking == MARKING_MARKET and tax == TAX_GROSS:
+            return self.sum_total_at_or_before(target_date)  # caminho rápido (sem curva)
+        total = Decimal("0")
+        for acc_id, snaps in self._snaps_by_account.items():
+            chosen = None
+            for s in snaps:
+                if s.snapshot_date <= target_date:
+                    chosen = s
+                else:
+                    break
+            if not chosen:
+                continue
+            for pos in self.positions_by_snapshot.get(chosen.id, []):
+                total += self.value_position(pos, chosen.snapshot_date, marking, tax)
+        return total
+
 
 # ============================================================
 # Fluxos mensais (aporte / rendimento a partir das categorias)
@@ -319,7 +398,8 @@ def _monthly_flows(db: Session) -> Dict[str, Dict[str, Decimal]]:
 
 
 def get_investment_series(
-    db: Session, cache: Optional[_SnapshotCache] = None
+    db: Session, cache: Optional[_SnapshotCache] = None,
+    marking: str = MARKING_MARKET, tax: str = TAX_GROSS,
 ) -> List[Dict[str, Any]]:
     """Série mensal consolidada do dashboard de investimentos.
 
@@ -346,7 +426,7 @@ def get_investment_series(
             # Investimentos fecham no fim do mês; o mês corrente (ex: snapshots
             # semanais do Open Finance) é parcial -> não entra na série mensal.
             continue
-        v = cache.sum_total_at_or_before(d)
+        v = cache.sum_total_basis(d, marking, tax)
         f = flows.get(ym)
         aporte = f["aporte"] if f else Decimal("0")
         rend_cat = f["rend"] if f else Decimal("0")
@@ -407,13 +487,14 @@ def get_portfolio_overview(
     db: Session, account_id: Optional[int] = None,
     cache: Optional[_SnapshotCache] = None,
     reference_date: Optional[date] = None,
+    marking: str = MARKING_MARKET, tax: str = TAX_GROSS,
 ) -> Dict[str, Any]:
     """Retorna patrimônio, variação no mês, rentabilidade e aporte.
 
     Se reference_date for informado, calcula para aquela data (em vez do último snapshot).
     """
     cache = cache or _SnapshotCache(db, account_id)
-    series = get_investment_series(db, cache)
+    series = get_investment_series(db, cache, marking=marking, tax=tax)
 
     if not series:
         return {
@@ -449,11 +530,19 @@ def get_portfolio_overview(
                 break
         if chosen:
             acc = cache.accounts_by_id.get(acc_id)
+            if marking == MARKING_MARKET and tax == TAX_GROSS:
+                acc_val = float(chosen.total_value or 0)
+            else:
+                acc_val = float(sum(
+                    (cache.value_position(p, chosen.snapshot_date, marking, tax)
+                     for p in cache.positions_by_snapshot.get(chosen.id, [])),
+                    Decimal("0"),
+                ))
             accounts_summary.append({
                 "account_id": acc_id,
                 "account_name": acc.name if acc else str(acc_id),
                 "snapshot_date": chosen.snapshot_date.isoformat(),
-                "total_value": float(chosen.total_value or 0),
+                "total_value": acc_val,
             })
 
     ytd = _ytd_return_pct(series, target_ym)
@@ -479,10 +568,11 @@ def get_portfolio_overview(
 # Histórico (série temporal)
 # ============================================================
 
-def get_history(db: Session, account_id: Optional[int] = None, cache: Optional[_SnapshotCache] = None) -> List[Dict[str, Any]]:
+def get_history(db: Session, account_id: Optional[int] = None, cache: Optional[_SnapshotCache] = None,
+                marking: str = MARKING_MARKET, tax: str = TAX_GROSS) -> List[Dict[str, Any]]:
     """Série mensal consolidada (patrimônio, aportado, aporte e rendimento)."""
     cache = cache or _SnapshotCache(db, account_id)
-    return get_investment_series(db, cache)
+    return get_investment_series(db, cache, marking=marking, tax=tax)
 
 
 # ============================================================

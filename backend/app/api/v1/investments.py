@@ -573,6 +573,8 @@ def get_dashboard(
     account_id: Optional[int] = None,
     bank_id: Optional[int] = None,
     month: Optional[str] = None,
+    marking: str = "mixed",
+    tax: str = "gross",
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
@@ -581,7 +583,11 @@ def get_dashboard(
     Params:
         month: filtro YYYY-MM (ex: 2026-03). Se informado, overview usa o último dia desse mês.
         bank_id: filtra as contas de investimento desse banco.
+        marking: 'mixed' (curva p/ RF com taxa + mercado p/ o resto; padrão) ou 'market'.
+        tax: 'gross' (bruto; padrão) ou 'net' (líquido de IR/IOF estimado).
     """
+    marking = marking if marking in ("mixed", "market") else "mixed"
+    tax = tax if tax in ("gross", "net") else "gross"
     # Determinar reference_date a partir do filtro de mês
     import calendar
     reference_date = None
@@ -606,7 +612,7 @@ def get_dashboard(
         ]
 
     cache = analysis._SnapshotCache(db, account_id, account_ids=account_ids)
-    history = analysis.get_history(db, account_id, cache=cache)
+    history = analysis.get_history(db, account_id, cache=cache, marking=marking, tax=tax)
 
     # (7) Rendimento mensal = item 3 por mês (já calculado na série)
     monthly_yield = [
@@ -652,7 +658,9 @@ def get_dashboard(
         pass
 
     return {
-        "overview": analysis.get_portfolio_overview(db, account_id, cache=cache, reference_date=reference_date),
+        "overview": analysis.get_portfolio_overview(db, account_id, cache=cache, reference_date=reference_date, marking=marking, tax=tax),
+        "marking": marking,
+        "tax": tax,
         "allocation_by_class": analysis.get_allocation(db, account_id, "class", cache=cache),
         "allocation_by_bank": analysis.get_allocation(db, account_id, "bank", cache=cache),
         "history": history,
