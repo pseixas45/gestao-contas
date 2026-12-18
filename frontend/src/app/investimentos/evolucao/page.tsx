@@ -6,6 +6,8 @@ import Link from 'next/link';
 import { ArrowLeft, Download, ChevronDown, ChevronRight } from 'lucide-react';
 import MainLayout from '@/components/layout/MainLayout';
 import InvestmentNav from '@/components/investments/InvestmentNav';
+import BasisSelector from '@/components/investments/BasisSelector';
+import { useBasis } from '@/lib/basis';
 import { investmentsApi, PositionEvolutionAsset } from '@/lib/api';
 
 // Intervalo padrão: início do ano atual até o mês anterior ao atual
@@ -41,13 +43,16 @@ export default function EvolucaoPage() {
   const [dateFrom, setDateFrom] = useState<string>(initial.from);
   const [dateTo, setDateTo] = useState<string>(initial.to);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const { marking } = useBasis();  // patrimônio ao longo do tempo = sempre bruto; só a marcação varia
 
   const { data, isLoading } = useQuery({
-    queryKey: ['position-evolution', bankId, dateFrom, dateTo],
+    queryKey: ['position-evolution', bankId, dateFrom, dateTo, marking],
     queryFn: () => investmentsApi.positionEvolution({
       bank_id: bankId,
       date_from: dateFrom || undefined,
       date_to: dateTo || undefined,
+      marking,
+      tax: 'gross',
     }),
   });
 
@@ -160,14 +165,17 @@ export default function EvolucaoPage() {
           </Link>
           <h1 className="text-xl font-bold text-slate-900">Evolucao da Carteira</h1>
         </div>
-        <button
-          onClick={exportCsv}
-          disabled={!data || months.length === 0}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40"
-        >
-          <Download size={14} />
-          Exportar CSV
-        </button>
+        <div className="flex items-center gap-2">
+          <BasisSelector showTax={false} />
+          <button
+            onClick={exportCsv}
+            disabled={!data || months.length === 0}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40"
+          >
+            <Download size={14} />
+            Exportar CSV
+          </button>
+        </div>
       </div>
 
       {/* Filters */}

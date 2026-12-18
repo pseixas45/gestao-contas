@@ -5,6 +5,8 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import MainLayout from '@/components/layout/MainLayout';
 import InvestmentNav from '@/components/investments/InvestmentNav';
+import BasisSelector from '@/components/investments/BasisSelector';
+import { useBasis } from '@/lib/basis';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { SkeletonCard } from '@/components/ui/Skeleton';
 import { investmentsApi, accountsApi, type InvestmentPosition } from '@/lib/api';
@@ -58,6 +60,7 @@ export default function PosicoesPage() {
   const [classFilter, setClassFilter] = useState<string>('');
   const [sortBy, setSortBy] = useState<'value' | 'name' | 'class'>('value');
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
+  const { marking, tax } = useBasis();
 
   const { data: accounts = [] } = useQuery({
     queryKey: ['accounts'],
@@ -67,8 +70,8 @@ export default function PosicoesPage() {
   const investmentAccounts = accounts.filter((a) => a.account_type === 'investment');
 
   const { data: positions = [], isLoading, error } = useQuery({
-    queryKey: ['investment-positions', accountId],
-    queryFn: () => investmentsApi.listCurrentPositions(accountId),
+    queryKey: ['investment-positions', accountId, marking, tax],
+    queryFn: () => investmentsApi.listCurrentPositions(accountId, marking, tax),
   });
 
   // Aplicar filtro de classe
@@ -136,10 +139,11 @@ export default function PosicoesPage() {
           <Link href="/investimentos" className="p-2 rounded-lg hover:bg-slate-100">
             <ArrowLeft className="h-4 w-4 text-slate-500" />
           </Link>
-          <div>
+          <div className="flex-1">
             <h1 className="text-2xl font-bold text-slate-900">Posições</h1>
             <p className="text-slate-500 text-sm">Validação de saldos por conta — agrupado por banco</p>
           </div>
+          <BasisSelector />
         </div>
 
         {/* Filtros + total geral */}

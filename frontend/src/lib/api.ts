@@ -1039,8 +1039,8 @@ export const investmentsApi = {
   },
 
   // Positions
-  listCurrentPositions: async (accountId?: number): Promise<InvestmentPosition[]> => {
-    const response = await api.get('/investments/positions/current', { params: { account_id: accountId } });
+  listCurrentPositions: async (accountId?: number, marking?: string, tax?: string): Promise<InvestmentPosition[]> => {
+    const response = await api.get('/investments/positions/current', { params: { account_id: accountId, marking, tax } });
     return response.data;
   },
 
@@ -1091,8 +1091,8 @@ export const investmentsApi = {
     return response.data;
   },
 
-  history: async (accountId?: number): Promise<HistoryPoint[]> => {
-    const response = await api.get('/investments/history', { params: { account_id: accountId } });
+  history: async (accountId?: number, marking?: string, tax?: string): Promise<HistoryPoint[]> => {
+    const response = await api.get('/investments/history', { params: { account_id: accountId, marking, tax } });
     return response.data;
   },
 
@@ -1127,9 +1127,9 @@ export const investmentsApi = {
   },
 
   // Rentabilidade por ativo (todas as carteiras por padrão)
-  assetYield: async (carteiraAccountId?: number): Promise<AssetYieldData> => {
+  assetYield: async (carteiraAccountId?: number, marking?: string, tax?: string): Promise<AssetYieldData> => {
     const response = await api.get('/investments/asset-yield', {
-      params: carteiraAccountId ? { carteira_account_id: carteiraAccountId } : {},
+      params: { ...(carteiraAccountId ? { carteira_account_id: carteiraAccountId } : {}), marking, tax },
     });
     return response.data;
   },
@@ -1189,6 +1189,8 @@ export const investmentsApi = {
     asset_id?: number;
     date_from?: string;
     date_to?: string;
+    marking?: string;
+    tax?: string;
   }): Promise<PositionEvolutionData> => {
     const response = await api.get('/investments/position-evolution', { params });
     return response.data;

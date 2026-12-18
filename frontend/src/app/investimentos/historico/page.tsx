@@ -5,6 +5,8 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import MainLayout from '@/components/layout/MainLayout';
 import InvestmentNav from '@/components/investments/InvestmentNav';
+import BasisSelector from '@/components/investments/BasisSelector';
+import { useBasis } from '@/lib/basis';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { SkeletonCard } from '@/components/ui/Skeleton';
 import { investmentsApi, accountsApi } from '@/lib/api';
@@ -29,6 +31,7 @@ function formatCompactCurrency(value: number): string {
 
 export default function HistoricoPage() {
   const [accountId, setAccountId] = useState<number | undefined>(undefined);
+  const { marking, tax } = useBasis();
 
   const { data: accounts = [] } = useQuery({
     queryKey: ['accounts'],
@@ -38,8 +41,8 @@ export default function HistoricoPage() {
   const investmentAccounts = accounts.filter((a) => a.account_type === 'investment');
 
   const { data: history = [], isLoading } = useQuery({
-    queryKey: ['investment-history', accountId],
-    queryFn: () => investmentsApi.history(accountId),
+    queryKey: ['investment-history', accountId, marking, tax],
+    queryFn: () => investmentsApi.history(accountId, marking, tax),
   });
 
   const { data: snapshots = [] } = useQuery({
@@ -69,10 +72,11 @@ export default function HistoricoPage() {
           <Link href="/investimentos" className="p-2 rounded-lg hover:bg-slate-100">
             <ArrowLeft className="h-4 w-4 text-slate-500" />
           </Link>
-          <div>
+          <div className="flex-1">
             <h1 className="text-2xl font-bold text-slate-900">Histórico</h1>
             <p className="text-slate-500 text-sm">Evolução do patrimônio e snapshots</p>
           </div>
+          <BasisSelector />
         </div>
 
         {/* Filtro */}

@@ -5,6 +5,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
 import MainLayout from '@/components/layout/MainLayout';
 import InvestmentNav from '@/components/investments/InvestmentNav';
+import BasisSelector from '@/components/investments/BasisSelector';
+import { useBasis } from '@/lib/basis';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { investmentsApi, type AssetYieldSeries } from '@/lib/api';
 import { formatCurrency } from '@/lib/utils';
@@ -32,16 +34,21 @@ interface Metrics {
 
 type SortKey = 'name' | 'value' | 'lastPct' | 'acc12Pct' | 'acc12NetPct' | 'ytdPct' | 'ytdNetPct' | 'accTotalPct';
 
-type Basis = 'market' | 'curve';
+type Basis = 'market' | 'mixed';
 
-/** Métricas do ativo até o mês de referência (base: mercado ou curva). */
+/** Um ativo usa a curva quando a marcação é "mista" E ele tem valor na curva
+ * (RF com taxa contratada). Caso contrário fica a mercado. */
+function assetUsesCurve(asset: AssetYieldSeries, basis: Basis): boolean {
+  return basis === 'mixed' && asset.curve_current != null;
+}
+
+/** Métricas do ativo até o mês de referência (base: mercado ou mista=curva). */
 function computeMetrics(asset: AssetYieldSeries, refYm: string, basis: Basis): Metrics | null {
   const idx = asset.months.findIndex((m) => m.date === refYm);
   if (idx < 0) return null; // ativo não presente nesse mês
-  const curve = basis === 'curve';
-  // Na visão curva, só entram títulos com taxa contratada (têm valor na curva).
+  // Mista: curva p/ quem tem taxa contratada, mercado p/ o resto (não filtra).
+  const curve = assetUsesCurve(asset, basis) && asset.months[idx].curve_value != null;
   const last = asset.months[idx];
-  if (curve && last.curve_value == null) return null;
   const rows = asset.months.slice(0, idx + 1);
   const year = refYm.slice(0, 4);
   const val = (m: typeof last) => (curve ? (m.curve_value ?? 0) : m.value);
@@ -69,11 +76,11 @@ function computeMetrics(asset: AssetYieldSeries, refYm: string, basis: Basis): M
   };
 }
 
-function AssetRow({ a, refYm, metrics, basis }: { a: AssetYieldSeries; refYm: string; metrics: Metrics; basis: Basis }) {
+function AssetRow({ a, refYm, metrics, basis, showNet }: { a: AssetYieldSeries; refYm: string; metrics: Metrics; basis: Basis; showNet: boolean }) {
   const [open, setOpen] = useState(false);
   const refIdx = a.months.findIndex((m) => m.date === refYm);
   const visibleMonths = refIdx >= 0 ? a.months.slice(0, refIdx + 1) : a.months;
-  const curve = basis === 'curve';
+  const curve = assetUsesCurve(a, basis);
   return (
     <>
       <tr className="border-b border-slate-100 hover:bg-slate-50 cursor-pointer" onClick={() => setOpen((o) => !o)}>
@@ -99,14 +106,14 @@ function AssetRow({ a, refYm, metrics, basis }: { a: AssetYieldSeries; refYm: st
         <td className="px-3 py-3 text-right tabular-nums text-slate-700">{formatCurrency(metrics.value)}</td>
         <td className={`px-3 py-3 text-right tabular-nums font-medium ${pctColor(metrics.lastPct)}`}>{fmtPct(metrics.lastPct)}</td>
         <td className={`px-3 py-3 text-right tabular-nums font-medium ${pctColor(metrics.acc12Pct)}`}>{fmtPct(metrics.acc12Pct)}</td>
-        <td className={`px-3 py-3 text-right tabular-nums ${pctColor(metrics.acc12NetPct)}`}>{fmtPct(metrics.acc12NetPct)}</td>
+        {showNet && <td className={`px-3 py-3 text-right tabular-nums ${pctColor(metrics.acc12NetPct)}`}>{fmtPct(metrics.acc12NetPct)}</td>}
         <td className={`px-3 py-3 text-right tabular-nums font-medium ${pctColor(metrics.ytdPct)}`}>{fmtPct(metrics.ytdPct)}</td>
-        <td className={`px-3 py-3 text-right tabular-nums ${pctColor(metrics.ytdNetPct)}`}>{fmtPct(metrics.ytdNetPct)}</td>
+        {showNet && <td className={`px-3 py-3 text-right tabular-nums ${pctColor(metrics.ytdNetPct)}`}>{fmtPct(metrics.ytdNetPct)}</td>}
         <td className={`px-3 py-3 text-right tabular-nums font-semibold ${pctColor(metrics.accTotalPct)}`}>{fmtPct(metrics.accTotalPct)}</td>
       </tr>
       {open && (
         <tr className="bg-slate-50/60">
-          <td colSpan={8} className="px-3 py-2">
+          <td colSpan={showNet ? 8 : 6} className="px-3 py-2">
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
@@ -251,7 +258,9 @@ export default function RentabilidadePage() {
   const [bankFilter, setBankFilter] = useState('');
   const [rateOp, setRateOp] = useState<'' | 'gt' | 'lt'>('');
   const [rateVal, setRateVal] = useState('');
-  const [basis, setBasis] = useState<Basis>('market');
+  const { marking, tax } = useBasis();
+  const basis: Basis = marking === 'mixed' ? 'mixed' : 'market';
+  const showNet = tax === 'net';
   const [hideOutliers, setHideOutliers] = useState(true);
   const [sortKey, setSortKey] = useState<SortKey>('value');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
@@ -260,8 +269,8 @@ export default function RentabilidadePage() {
     else { setSortKey(k); setSortDir(k === 'name' ? 'asc' : 'desc'); }
   };
   const { data, isLoading } = useQuery({
-    queryKey: ['asset-yield'],
-    queryFn: () => investmentsApi.assetYield(),
+    queryKey: ['asset-yield', marking, tax],
+    queryFn: () => investmentsApi.assetYield(undefined, marking, tax),
   });
 
   // mês de referência = último disponível (default)
@@ -337,8 +346,8 @@ export default function RentabilidadePage() {
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Rentabilidade por Ativo</h1>
             <p className="text-slate-500 text-sm">
-              {basis === 'curve'
-                ? 'Rentabilidade na curva (carrego na taxa contratada) — só renda fixa com taxa'
+              {basis === 'mixed'
+                ? 'Visão mista: renda fixa com taxa na curva, o resto a mercado (mês a mês e acumulado)'
                 : 'Marcação a mercado + cupons pagos, mês a mês e acumulado (todas as carteiras)'}
             </p>
           </div>
@@ -360,17 +369,7 @@ export default function RentabilidadePage() {
 
           {tab === 'rentab' && (
             <div className="flex items-center gap-2 ml-auto">
-              <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden" title="Base de cálculo da rentabilidade">
-                {([['market', 'Mercado'], ['curve', 'Curva']] as [Basis, string][]).map(([b, label]) => (
-                  <button
-                    key={b}
-                    onClick={() => setBasis(b)}
-                    className={`text-xs px-3 py-1.5 font-medium ${basis === b ? 'bg-primary-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <BasisSelector />
               {outlierCount > 0 && (
                 <label className="flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none" title="Ativos com base inicial minúscula distorcem a rentabilidade">
                   <input type="checkbox" checked={hideOutliers} onChange={(e) => setHideOutliers(e.target.checked)} className="rounded border-slate-300" />
@@ -472,16 +471,16 @@ export default function RentabilidadePage() {
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200">
                   <tr>
-                    {([
+                    {(([
                       ['name', 'Ativo', 'left'],
                       ['value', 'Valor', 'right'],
                       ['lastPct', 'Rend. mês', 'right'],
                       ['acc12Pct', 'Acum. 12m', 'right'],
-                      ['acc12NetPct', 'Líq. 12m', 'right'],
+                      showNet ? ['acc12NetPct', 'Líq. 12m', 'right'] : null,
                       ['ytdPct', 'Ano', 'right'],
-                      ['ytdNetPct', 'Ano líq', 'right'],
+                      showNet ? ['ytdNetPct', 'Ano líq', 'right'] : null,
                       ['accTotalPct', 'Total', 'right'],
-                    ] as [SortKey, string, 'left' | 'right'][]).map(([key, label, align]) => (
+                    ] as ([SortKey, string, 'left' | 'right'] | null)[]).filter(Boolean) as [SortKey, string, 'left' | 'right'][]).map(([key, label, align]) => (
                       <th
                         key={key}
                         onClick={() => toggleSort(key)}
@@ -498,7 +497,7 @@ export default function RentabilidadePage() {
                 </thead>
                 <tbody>
                   {rows.map(({ a, metrics }) => (
-                    <AssetRow key={a.asset_id} a={a} refYm={effectiveYm} metrics={metrics} basis={basis} />
+                    <AssetRow key={a.asset_id} a={a} refYm={effectiveYm} metrics={metrics} basis={basis} showNet={showNet} />
                   ))}
                 </tbody>
                 {totals && (
@@ -508,9 +507,9 @@ export default function RentabilidadePage() {
                       <td className="px-3 py-3 text-right tabular-nums">{formatCurrency(totals.value)}</td>
                       <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.lastPct)}`}>{fmtPct(totals.lastPct)}</td>
                       <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.acc12Pct)}`}>{fmtPct(totals.acc12Pct)}</td>
-                      <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.acc12NetPct)}`}>{fmtPct(totals.acc12NetPct)}</td>
+                      {showNet && <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.acc12NetPct)}`}>{fmtPct(totals.acc12NetPct)}</td>}
                       <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.ytdPct)}`}>{fmtPct(totals.ytdPct)}</td>
-                      <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.ytdNetPct)}`}>{fmtPct(totals.ytdNetPct)}</td>
+                      {showNet && <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.ytdNetPct)}`}>{fmtPct(totals.ytdNetPct)}</td>}
                       <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.accTotalPct)}`}>{fmtPct(totals.accTotalPct)}</td>
                     </tr>
                   </tfoot>

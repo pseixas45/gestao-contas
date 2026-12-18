@@ -334,12 +334,22 @@ async def upload_investment_file(
 @router.get("/positions/current", response_model=List[InvestmentPositionResponse])
 def list_current_positions(
     account_id: Optional[int] = None,
+    marking: str = "mixed",
+    tax: str = "gross",
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    """Posições da última snapshot de cada conta de investimento (ou de uma conta específica)."""
+    """Posições da última snapshot de cada conta de investimento (ou de uma conta específica).
+
+    `value` é valorado pela basis (marking Mercado/Mista, tax Bruto/Líquido),
+    usando o mesmo motor do dashboard. `value_gross`/`value_net` seguem como o
+    parser trouxe (referência)."""
     from sqlalchemy.orm import selectinload, joinedload
     from sqlalchemy import func as sqlfunc
+    from app.services.curve_value_service import CurveValueService
+    marking = marking if marking in ("mixed", "market") else "mixed"
+    tax = tax if tax in ("gross", "net") else "gross"
+    _curve = CurveValueService(db)
 
     # 1. Buscar contas
     acc_q = db.query(BankAccount)
@@ -385,6 +395,7 @@ def list_current_positions(
     for snap in snaps:
         acc = acc_map.get(snap.account_id)
         for p in snap.positions:
+            val = analysis.value_position_at(p, snap.snapshot_date, marking, tax, _curve)
             result.append(InvestmentPositionResponse(
                 id=p.id,
                 asset_id=p.asset_id,
@@ -393,7 +404,7 @@ def list_current_positions(
                 account_id=snap.account_id,
                 account_name=acc.name if acc else None,
                 snapshot_date=snap.snapshot_date,
-                value=p.value,
+                value=val,
                 value_invested=p.value_invested,
                 value_gross=p.value_gross,
                 value_net=p.value_net,
@@ -680,29 +691,55 @@ def get_dashboard(
 def overview_endpoint(
     account_id: Optional[int] = None,
     db: Session = Depends(get_db),
+    marking: str = "mixed",
+    tax: str = "gross",
     current_user: User = Depends(get_current_active_user),
 ):
-    return analysis.get_portfolio_overview(db, account_id)
+    marking = marking if marking in ("mixed", "market") else "mixed"
+    tax = tax if tax in ("gross", "net") else "gross"
+    return analysis.get_portfolio_overview(db, account_id, marking=marking, tax=tax)
 
 
 @router.get("/history")
 def history_endpoint(
     account_id: Optional[int] = None,
+    marking: str = "mixed",
+    tax: str = "gross",
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    return analysis.get_history(db, account_id)
+    """Série mensal. Patrimônio/aportado = bruto (só a marcação muda); o imposto
+    afeta rendimento. `marking` ∈ {mixed, market}; `tax` ∈ {gross, net}."""
+    marking = marking if marking in ("mixed", "market") else "mixed"
+    tax = tax if tax in ("gross", "net") else "gross"
+    # Patrimônio (total_value/total_invested) sempre bruto; só o rendimento segue o imposto.
+    base = analysis.get_history(db, account_id, marking=marking, tax="gross")
+    if tax == "net":
+        yb = analysis.get_history(db, account_id, marking=marking, tax="net")
+        ymap = {p["date"]: p for p in yb}
+        for p in base:
+            y = ymap.get(p["date"])
+            if y:
+                for k in ("yield_value", "yield_cash", "yield_market", "yield_pct", "yield_ratio"):
+                    if k in y:
+                        p[k] = y[k]
+    return base
 
 
 @router.get("/asset-yield")
 def asset_yield_endpoint(
     carteira_account_id: Optional[int] = None,
+    marking: str = "mixed",
+    tax: str = "gross",
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
     """Rentabilidade por ativo (mês a mês + acumulada). Todas as carteiras por
-    padrão; filtra uma conta se `carteira_account_id` for informado."""
-    return analysis.get_asset_yield_series(db, carteira_account_id)
+    padrão; filtra uma conta se `carteira_account_id` for informado.
+    `marking` ∈ {mixed, market}; `tax` ∈ {gross, net}."""
+    marking = marking if marking in ("mixed", "market") else "mixed"
+    tax = tax if tax in ("gross", "net") else "gross"
+    return analysis.get_asset_yield_series(db, carteira_account_id, marking=marking, tax=tax)
 
 
 def _build_xp_matcher(db: Session, carteira_account_id: int = 11):
@@ -1042,6 +1079,8 @@ def position_evolution(
     asset_id: Optional[int] = None,
     date_from: Optional[str] = None,  # YYYY-MM
     date_to: Optional[str] = None,    # YYYY-MM
+    marking: str = "mixed",
+    tax: str = "gross",
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
@@ -1056,8 +1095,12 @@ def position_evolution(
     """
     from collections import defaultdict
     from sqlalchemy.orm import selectinload
+    from app.services.curve_value_service import CurveValueService
     import calendar
 
+    marking = marking if marking in ("mixed", "market") else "mixed"
+    tax = tax if tax in ("gross", "net") else "gross"
+    _curve = CurveValueService(db)
     today = date.today()
     # Padrão: Jan do ano atual .. mês anterior ao atual
     if not date_from:
@@ -1158,7 +1201,8 @@ def position_evolution(
                         "account_id": acc.id,
                         "account_name": accounts_map.get(acc.id, ""),
                     }
-                data[a_key][mk] = data[a_key].get(mk, 0.0) + float(pos.value or 0)
+                pv = analysis.value_position_at(pos, chosen.snapshot_date, marking, tax, _curve)
+                data[a_key][mk] = data[a_key].get(mk, 0.0) + float(pv)
 
     # Montar linhas (ativos)
     assets_result = []

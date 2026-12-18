@@ -5,6 +5,8 @@ import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
 import MainLayout from '@/components/layout/MainLayout';
 import InvestmentNav from '@/components/investments/InvestmentNav';
+import BasisSelector from '@/components/investments/BasisSelector';
+import { useBasis } from '@/lib/basis';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import StatCard from '@/components/ui/StatCard';
 import { SkeletonCard } from '@/components/ui/Skeleton';
@@ -63,8 +65,7 @@ function formatMonthYear(iso: string): string {
 export default function InvestimentosDashboardPage() {
   const [selectedMonth, setSelectedMonth] = useState<string>('');
   const [selectedBank, setSelectedBank] = useState<string>('');
-  const [marking, setMarking] = useState<'mixed' | 'market'>('mixed');
-  const [tax, setTax] = useState<'gross' | 'net'>('gross');
+  const { marking, tax } = useBasis();
 
   const { data: banks = [] } = useQuery({
     queryKey: ['investment-banks'],
@@ -156,30 +157,7 @@ export default function InvestimentosDashboardPage() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {/* Marcação: Mista (curva+mercado) vs Mercado */}
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" title="Mista: renda fixa com taxa contratada é marcada na curva (buy & hold); o resto a mercado.">
-              {([['mixed', 'Mista'], ['market', 'Mercado']] as const).map(([val, label]) => (
-                <button
-                  key={val}
-                  onClick={() => setMarking(val)}
-                  className={`text-xs px-3 py-1.5 rounded-md font-medium transition-colors ${marking === val ? 'bg-primary-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {/* Imposto: Bruto vs Líquido (IR/IOF estimado) */}
-            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" title="Líquido: desconta IR/IOF estimado sobre o ganho de cada posição.">
-              {([['gross', 'Bruto'], ['net', 'Líquido']] as const).map(([val, label]) => (
-                <button
-                  key={val}
-                  onClick={() => setTax(val)}
-                  className={`text-xs px-3 py-1.5 rounded-md font-medium transition-colors ${tax === val ? 'bg-primary-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <BasisSelector />
             <select
               value={selectedBank}
               onChange={(e) => setSelectedBank(e.target.value)}

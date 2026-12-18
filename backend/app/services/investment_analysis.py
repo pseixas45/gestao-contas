@@ -150,6 +150,59 @@ def _compute_yield_and_contribution(
 
 
 # ============================================================
+# Valoração de uma posição por "basis" (marcação × imposto) — motor único,
+# usado por todas as telas (dashboard, histórico, posições, evolução).
+# ============================================================
+
+def value_position_at(pos: "InvestmentPosition", ref_date: date,
+                      marking: str, tax: str, curve_svc=None) -> Decimal:
+    """Valor de UMA posição na data segundo a marcação e o imposto.
+
+    - marking='mixed': usa valor na curva (taxa contratada) p/ ativos de RF com
+      taxa+data+valor_investido; senão fica a mercado (acreção já embutida).
+    - tax='net': desconta IR/IOF estimado sobre o ganho (reusa tax_calculator,
+      com isenções corretas de LCA/LCI/CRA/CRI/debênture incentivada/FII).
+    `curve_svc` (CurveValueService) é opcional; criado on-demand se mixed for pedido.
+    """
+    a = pos.asset
+    base = pos.value or Decimal("0")
+    invested = pos.value_invested if (pos.value_invested and pos.value_invested > 0) else None
+
+    if marking == MARKING_MIXED and a and a.rate_index and a.application_date and invested:
+        if curve_svc is None:
+            from app.services.curve_value_service import CurveValueService
+            # Sem sessão aqui; o chamador deve passar curve_svc. Fallback seguro:
+            curve_svc = None
+        if curve_svc is not None:
+            try:
+                c = curve_svc.calculate_curve_value(
+                    value_invested=invested,
+                    application_date=a.application_date,
+                    reference_date=ref_date,
+                    rate_index=a.rate_index,
+                    rate_spread=a.rate_spread or Decimal("0"),
+                    rate_type=a.rate_type or RateType.PERCENTAGE,
+                )
+            except Exception:
+                c = None
+            if c and c > 0:
+                base = c
+
+    if tax == TAX_NET and base > 0:
+        from app.utils.tax_calculator import estimate_net_value
+        inv = invested if invested else base  # sem invested → sem ganho → sem imposto
+        if a and a.application_date:
+            days = max((ref_date - a.application_date).days, 0)
+        else:
+            days = 1000  # desconhecido → assume longo prazo (faixa 15%)
+        cls = a.asset_class.code if (a and a.asset_class and a.asset_class.code) else None
+        base = estimate_net_value(base, inv, days, a.name if a else "", cls,
+                                  a.rate_index if a else None)
+
+    return base
+
+
+# ============================================================
 # Cache de dados (uma carga consolidada por chamada)
 # ============================================================
 
@@ -282,51 +335,16 @@ class _SnapshotCache:
 
     def value_position(self, pos: InvestmentPosition, ref_date: date,
                        marking: str, tax: str) -> Decimal:
-        """Valor de UMA posição na data, segundo a marcação e o imposto.
-
-        - marking='mixed': usa valor na curva (taxa contratada) p/ ativos de RF
-          com taxa+data+valor_investido; senão fica a mercado (acreção já embutida).
-        - tax='net': desconta IR/IOF estimado sobre o ganho (reusa tax_calculator).
-        """
+        """Valor de UMA posição na data, segundo a marcação e o imposto (memoizado)."""
         memo = getattr(self, "_val_memo", None)
         if memo is None:
             memo = self._val_memo = {}
         key = (pos.id, ref_date, marking, tax)
         if key in memo:
             return memo[key]
-
-        a = pos.asset
-        base = pos.value or Decimal("0")
-        invested = pos.value_invested if (pos.value_invested and pos.value_invested > 0) else None
-
-        if marking == MARKING_MIXED and a and a.rate_index and a.application_date and invested:
-            try:
-                c = self._curve_service().calculate_curve_value(
-                    value_invested=invested,
-                    application_date=a.application_date,
-                    reference_date=ref_date,
-                    rate_index=a.rate_index,
-                    rate_spread=a.rate_spread or Decimal("0"),
-                    rate_type=a.rate_type or RateType.PERCENTAGE,
-                )
-            except Exception:
-                c = None
-            if c and c > 0:
-                base = c
-
-        if tax == TAX_NET and base > 0:
-            from app.utils.tax_calculator import estimate_net_value
-            inv = invested if invested else base  # sem invested → sem ganho → sem imposto
-            if a and a.application_date:
-                days = max((ref_date - a.application_date).days, 0)
-            else:
-                days = 1000  # desconhecido → assume longo prazo (faixa 15%)
-            cls = a.asset_class.code if (a and a.asset_class and a.asset_class.code) else None
-            base = estimate_net_value(base, inv, days, a.name if a else "", cls,
-                                      a.rate_index if a else None)
-
-        memo[key] = base
-        return base
+        val = value_position_at(pos, ref_date, marking, tax, self._curve_service())
+        memo[key] = val
+        return val
 
     def sum_total_basis(self, target_date: date, marking: str, tax: str) -> Decimal:
         """Patrimônio na data somando cada posição na marcação/imposto pedidos."""
@@ -357,9 +375,12 @@ CAT_RENDIMENTO = 21
 CAT_RESGATE = 22
 
 
-def _monthly_flows(db: Session) -> Dict[str, Dict[str, Decimal]]:
-    """Soma, por mês (YYYY-MM), os fluxos a partir do CAMPO CATEGORIA em TODAS
-    as contas.
+def _monthly_flows(db: Session, bank_id: Optional[int] = None) -> Dict[str, Dict[str, Decimal]]:
+    """Soma, por mês (YYYY-MM), os fluxos a partir do CAMPO CATEGORIA.
+
+    Se `bank_id` for informado, considera só as transações em contas DESSE banco
+    (ex: aplicações/resgates/rendimentos da cc + carteira do banco) — essencial
+    p/ o filtro por banco do dashboard não misturar fluxos de outros bancos.
 
     Retorna {ym: {aplic_abs, resg_net, aporte, rend, juros}}.
     - aporte = |Aplicação(1)| − Resgate_líquido(22)  (dinheiro novo líquido)
@@ -373,12 +394,15 @@ def _monthly_flows(db: Session) -> Dict[str, Dict[str, Decimal]]:
         lambda: {"aplic_abs": Decimal("0"), "resg_net": Decimal("0"),
                  "rend": Decimal("0"), "juros": Decimal("0")}
     )
-    rows = (
+    q = (
         db.query(Transaction.date, Transaction.category_id, Transaction.amount_brl)
         .filter(Transaction.category_id.in_(
             [CAT_APLICACAO, CAT_JUROS, CAT_RENDIMENTO, CAT_RESGATE]))
-        .all()
     )
+    if bank_id is not None:
+        q = q.join(BankAccount, Transaction.account_id == BankAccount.id).filter(
+            BankAccount.bank_id == bank_id)
+    rows = q.all()
     for d, cat, amt in rows:
         amt = amt or Decimal("0")
         f = flows[d.strftime("%Y-%m")]
@@ -415,7 +439,11 @@ def get_investment_series(
       - total_invested: capital acumulado ("Aportado") = base + Σ aportes (item 6)
     """
     cache = cache or _SnapshotCache(db)
-    flows = _monthly_flows(db)
+    # Se o cache está restrito a UM único banco (filtro por banco/conta no
+    # dashboard), filtra os fluxos a esse banco — senão o aporte/rendimento
+    # misturaria fluxos de todos os bancos. Com vários bancos (visão geral), None.
+    _flow_bank_ids = {a.bank_id for a in cache.accounts if a.bank_id}
+    flows = _monthly_flows(db, bank_id=next(iter(_flow_bank_ids)) if len(_flow_bank_ids) == 1 else None)
 
     series: List[Dict[str, Any]] = []
     prev_v: Optional[Decimal] = None
@@ -924,11 +952,17 @@ def _effective_ir_rate(asset) -> float:
 
 def get_asset_yield_series(
     db: Session, carteira_account_id: Optional[int] = None,
+    marking: str = MARKING_MIXED, tax: str = TAX_GROSS,
 ) -> Dict[str, Any]:
     """Rentabilidade por ativo, mês a mês e acumulada.
 
     Cobre TODAS as carteiras de investimento por padrão (XP/Itaú/C6...); se
     `carteira_account_id` for informado, restringe a essa conta.
+
+    A resposta já traz, por mês, o valor a mercado E na curva (`curve_value`/
+    `curve_yield_ratio`) + `ir_rate`/`ir_exempt` por ativo, de modo que a mesma
+    seleção de basis das demais telas (marking Mercado/Mista, tax Bruto/Líquido)
+    é aplicada no frontend. `marking`/`tax` são ecoados p/ consistência.
 
     Para cada ativo:
       valor(m)        = marcação a mercado no fim do mês m (soma de posições do ativo)
@@ -1231,6 +1265,7 @@ def get_asset_yield_series(
     return {
         "assets": assets_out, "months": months,
         "reconciliation": reconciliation, "banks": banks_present,
+        "marking": marking, "tax": tax,
     }
 
 
