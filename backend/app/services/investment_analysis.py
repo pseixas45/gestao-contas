@@ -546,6 +546,14 @@ def get_portfolio_overview(
             })
 
     ytd = _ytd_return_pct(series, target_ym)
+    # Acumulado no ano (R$) até o mês de referência: soma os fluxos/rendimento do ano.
+    year = target_ym[:4]
+    ytd_pts = [s for s in series if s["date"][:4] == year and s["date"][:7] <= target_ym]
+    ytd_change = sum((s["variacao"] for s in ytd_pts), 0.0)
+    ytd_contribution = sum((s["aporte"] for s in ytd_pts), 0.0)
+    ytd_yield_value = sum((s["yield_value"] for s in ytd_pts), 0.0)
+    ytd_yield_cash = sum((s.get("yield_cash", 0.0) for s in ytd_pts), 0.0)
+    ytd_yield_market = sum((s.get("yield_market", 0.0) for s in ytd_pts), 0.0)
     return {
         "total_value": point["total_value"],
         "total_invested": point["total_invested"],           # capital aportado acumulado
@@ -555,7 +563,12 @@ def get_portfolio_overview(
         "monthly_yield_cash": point.get("yield_cash"),       # (3a) em caixa (cupom/juros)
         "monthly_yield_market": point.get("yield_market"),   # (3b) marcação a mercado
         "monthly_yield_pct": point["yield_pct"],             # (3) Rentabilidade do mês (%)
-        "ytd_yield_pct": ytd,                                # (5) Rentabilidade acumulada no ano
+        "ytd_change": ytd_change,                            # (1) Variação acumulada no ano (R$)
+        "ytd_contribution": ytd_contribution,               # (2) Aporte acumulado no ano (R$)
+        "ytd_yield_value": ytd_yield_value,                 # (3) Rendimento acumulado no ano (R$)
+        "ytd_yield_cash": ytd_yield_cash,                   # (3a) rendimento em caixa YTD
+        "ytd_yield_market": ytd_yield_market,               # (3b) marcação a mercado YTD
+        "ytd_yield_pct": ytd,                                # (5) Rentabilidade acumulada no ano (%)
         # compat: rentabilidade "total" agora reflete o acumulado do ano
         "yield_value": point["yield_value"],
         "yield_pct": ytd,

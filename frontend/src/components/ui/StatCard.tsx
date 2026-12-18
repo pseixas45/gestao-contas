@@ -6,7 +6,9 @@ import { LucideIcon, Info } from 'lucide-react';
 interface StatCardProps {
   title: string;
   value: string;
+  valueLabel?: string;   // rótulo curto antes do value principal (ex: "Mês")
   subtitle?: string;
+  secondary?: { label: string; value: string; positive?: boolean };  // 2ª linha (ex: "Ano")
   icon?: LucideIcon;
   trend?: { value: number; label: string };
   color?: 'primary' | 'emerald' | 'rose' | 'amber' | 'sky' | 'violet';
@@ -47,7 +49,7 @@ const colorMap = {
   },
 };
 
-export default function StatCard({ title, value, subtitle, icon: Icon, trend, color = 'primary', info, className }: StatCardProps) {
+export default function StatCard({ title, value, valueLabel, subtitle, secondary, icon: Icon, trend, color = 'primary', info, className }: StatCardProps) {
   const colors = colorMap[color];
 
   return (
@@ -77,7 +79,18 @@ export default function StatCard({ title, value, subtitle, icon: Icon, trend, co
           </div>
         )}
       </div>
+      {valueLabel && <p className="text-[10px] uppercase tracking-wide font-semibold text-slate-400 -mb-0.5">{valueLabel}</p>}
       <p className="text-2xl font-bold text-slate-900 tracking-tight">{value}</p>
+      {secondary && (
+        <div className="mt-1.5 pt-1.5 border-t border-slate-100 flex items-baseline justify-between">
+          <span className="text-[10px] uppercase tracking-wide font-semibold text-slate-400">{secondary.label}</span>
+          <span className={cn(
+            'text-sm font-bold tracking-tight',
+            secondary.positive === undefined ? 'text-slate-700'
+              : secondary.positive ? 'text-emerald-600' : 'text-rose-600'
+          )}>{secondary.value}</span>
+        </div>
+      )}
       {(subtitle || trend) && (
         <div className="mt-1.5 flex items-center gap-2">
           {trend && (

@@ -231,24 +231,30 @@ export default function InvestimentosDashboardPage() {
                 info="Soma do patrimônio das contas de investimento (Carteiras XP, Itaú e C6 + XP Global) no mês selecionado."
               />
               <StatCard
-                title="Variação no Mês"
+                title="Variação"
+                valueLabel="Mês"
                 value={overview.monthly_change != null ? formatCurrency(overview.monthly_change) : '—'}
+                secondary={overview.ytd_change != null ? { label: 'Ano', value: formatCurrency(overview.ytd_change), positive: overview.ytd_change >= 0 } : undefined}
                 subtitle="Patrimônio vs mês anterior"
                 icon={overview.monthly_change != null && overview.monthly_change >= 0 ? ArrowUpRight : ArrowDownRight}
                 color={overview.monthly_change != null && overview.monthly_change >= 0 ? 'emerald' : 'rose'}
-                info="Patrimônio do mês − patrimônio do mês anterior."
+                info="Mês: patrimônio do mês − mês anterior. Ano: soma das variações de janeiro até o mês selecionado (= patrimônio atual − patrimônio no fim do ano anterior)."
               />
               <StatCard
-                title="Aporte do Mês"
+                title="Aporte"
+                valueLabel="Mês"
                 value={overview.monthly_contribution != null ? formatCurrency(overview.monthly_contribution) : '—'}
-                subtitle="Aplicações − resgates"
+                secondary={overview.ytd_contribution != null ? { label: 'Ano', value: formatCurrency(overview.ytd_contribution) } : undefined}
+                subtitle="Aplicações − resgates − rend."
                 icon={PiggyBank}
                 color="sky"
-                info="Aplicações − resgates do mês (em módulo). Negativo = mais resgates que aplicações."
+                info="Dinheiro novo = Aplicações − Resgates − Rendimentos reaplicados. Mês e acumulado no ano. Negativo = mais resgates que aplicações."
               />
               <StatCard
-                title="Rendimento do Mês"
+                title="Rendimento"
+                valueLabel="Mês"
                 value={overview.monthly_yield_value != null ? formatCurrency(overview.monthly_yield_value) : '—'}
+                secondary={overview.ytd_yield_value != null ? { label: 'Ano', value: `${formatCurrency(overview.ytd_yield_value)}${overview.ytd_yield_pct != null ? ` · ${overview.ytd_yield_pct >= 0 ? '+' : ''}${overview.ytd_yield_pct.toFixed(2)}%` : ''}`, positive: overview.ytd_yield_value >= 0 } : undefined}
                 subtitle={
                   overview.monthly_yield_cash != null && overview.monthly_yield_market != null
                     ? `Caixa ${formatCompactCurrency(overview.monthly_yield_cash)} · Marcação ${formatCompactCurrency(overview.monthly_yield_market)}`
@@ -256,7 +262,7 @@ export default function InvestimentosDashboardPage() {
                 }
                 icon={TrendingUp}
                 color={overview.monthly_yield_value != null && overview.monthly_yield_value >= 0 ? 'emerald' : 'rose'}
-                info="Rendimento = Variação do patrimônio − Aporte − |Juros/IOF|. Quebra: 'Em caixa' = cupom/juros creditado (categoria Rendimento, líq. de Juros); 'Marcação' = valorização das posições que ainda não virou caixa (o resto). % = Rendimento ÷ patrimônio no fechamento do mês anterior."
+                info="Rendimento = Variação − Aporte − |Juros/IOF|. Mês (com quebra Caixa/Marcação no subtítulo) e acumulado no ano (R$ e % time-weighted). 'Em caixa' = cupom/juros creditado; 'Marcação' = valorização das posições."
               />
               <StatCard
                 title="Rentabilidade no Ano"

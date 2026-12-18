@@ -859,6 +859,11 @@ export interface PortfolioOverview {
   monthly_yield_cash?: number | null;     // (3a) rendimento em caixa (cupom/juros líq.)
   monthly_yield_market?: number | null;   // (3b) marcação a mercado (valorização)
   monthly_yield_pct?: number | null;      // (3) Rentabilidade do mês (%)
+  ytd_change?: number | null;             // (1) Variação acumulada no ano (R$)
+  ytd_contribution?: number | null;       // (2) Aporte acumulado no ano (R$)
+  ytd_yield_value?: number | null;        // (3) Rendimento acumulado no ano (R$)
+  ytd_yield_cash?: number | null;         // (3a) rendimento em caixa YTD
+  ytd_yield_market?: number | null;       // (3b) marcação a mercado YTD
   ytd_yield_pct?: number | null;          // (5) Rentabilidade acumulada no ano (%)
   reference_date: string | null;
   accounts: Array<{
