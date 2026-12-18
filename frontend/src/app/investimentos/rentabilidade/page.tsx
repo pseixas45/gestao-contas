@@ -25,11 +25,12 @@ interface Metrics {
   acc12Pct: number | null;    // null se não há 12 meses completos
   acc12NetPct: number | null;
   ytdPct: number;
+  ytdNetPct: number;
   accTotalPct: number;
   totalRs: number;
 }
 
-type SortKey = 'name' | 'value' | 'lastPct' | 'acc12Pct' | 'acc12NetPct' | 'ytdPct' | 'accTotalPct';
+type SortKey = 'name' | 'value' | 'lastPct' | 'acc12Pct' | 'acc12NetPct' | 'ytdPct' | 'ytdNetPct' | 'accTotalPct';
 
 type Basis = 'market' | 'curve';
 
@@ -54,13 +55,15 @@ function computeMetrics(asset: AssetYieldSeries, refYm: string, basis: Basis): M
   const totalRs = curve
     ? val(last) - val(rows[0])
     : rows.reduce((s, m) => s + m.yield_value, 0);
+  const ytd = chain(rows.filter((m) => m.date.slice(0, 4) === year));
   return {
     value: val(last),
     lastRs,
     lastPct: ratio(last) * 100,
     acc12Pct: acc12 == null ? null : acc12 * 100,
     acc12NetPct: acc12 == null ? null : acc12 * (1 - asset.ir_rate) * 100, // líq. (aprox.: IR s/ ganho)
-    ytdPct: chain(rows.filter((m) => m.date.slice(0, 4) === year)) * 100,
+    ytdPct: ytd * 100,
+    ytdNetPct: ytd * (1 - asset.ir_rate) * 100, // ano líquido (mesmo critério da Líq. 12m)
     accTotalPct: chain(rows) * 100,
     totalRs,
   };
@@ -98,11 +101,12 @@ function AssetRow({ a, refYm, metrics, basis }: { a: AssetYieldSeries; refYm: st
         <td className={`px-3 py-3 text-right tabular-nums font-medium ${pctColor(metrics.acc12Pct)}`}>{fmtPct(metrics.acc12Pct)}</td>
         <td className={`px-3 py-3 text-right tabular-nums ${pctColor(metrics.acc12NetPct)}`}>{fmtPct(metrics.acc12NetPct)}</td>
         <td className={`px-3 py-3 text-right tabular-nums font-medium ${pctColor(metrics.ytdPct)}`}>{fmtPct(metrics.ytdPct)}</td>
+        <td className={`px-3 py-3 text-right tabular-nums ${pctColor(metrics.ytdNetPct)}`}>{fmtPct(metrics.ytdNetPct)}</td>
         <td className={`px-3 py-3 text-right tabular-nums font-semibold ${pctColor(metrics.accTotalPct)}`}>{fmtPct(metrics.accTotalPct)}</td>
       </tr>
       {open && (
         <tr className="bg-slate-50/60">
-          <td colSpan={7} className="px-3 py-2">
+          <td colSpan={8} className="px-3 py-2">
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
@@ -452,6 +456,7 @@ export default function RentabilidadePage() {
                       ['acc12Pct', 'Acum. 12m', 'right'],
                       ['acc12NetPct', 'Líq. 12m', 'right'],
                       ['ytdPct', 'Ano', 'right'],
+                      ['ytdNetPct', 'Ano líq', 'right'],
                       ['accTotalPct', 'Total', 'right'],
                     ] as [SortKey, string, 'left' | 'right'][]).map(([key, label, align]) => (
                       <th
