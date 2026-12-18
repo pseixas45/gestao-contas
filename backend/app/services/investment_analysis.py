@@ -989,11 +989,17 @@ def get_asset_yield_series(
         if not month_rows:
             continue
         last_val = month_rows[-1]["value"]
+        accum_pct = round(float(accum - 1) * 100, 2)
+        # Outlier: base inicial minúscula (ex: R$58 de seed) distorce o % — ou
+        # rentabilidade acumulada absurda. A % desses ativos não é confiável.
+        first_val = month_rows[0]["value"]
+        is_outlier = (0 < first_val < 1000) or abs(accum_pct) > 300
         assets_out.append({
             **meta,
             "current_value": last_val,
             "yield_total_value": float(total_yield),
-            "yield_accum_pct": round(float(accum - 1) * 100, 2),
+            "yield_accum_pct": accum_pct,
+            "is_outlier": is_outlier,
             "months": month_rows,
         })
 

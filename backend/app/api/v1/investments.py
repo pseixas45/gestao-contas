@@ -25,6 +25,7 @@ from app.schemas.investment import (
 from app.services.investment_import_service import InvestmentImportService
 from app.services import investment_analysis as analysis
 from app.utils.security import get_current_active_user
+from app.api.v1.sync import require_sync_access
 
 router = APIRouter()
 
@@ -1185,26 +1186,19 @@ async def update_market_data(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    """Trigger manual de atualização dos dados de mercado (CDI, IPCA)."""
+    """Trigger manual (JWT) de atualização dos dados de mercado (CDI, IPCA)."""
     from app.services.market_data_service import MarketDataService
-    from app.models.market_data import MarketIndexRate, MarketIndexCode
-    from datetime import timedelta
+    stats = await MarketDataService(db).refresh()
+    return {"message": f"Atualizado: {stats['total_fetched']} registros", **stats}
 
-    latest = db.query(MarketIndexRate.date_ref).filter(
-        MarketIndexRate.index_code == MarketIndexCode.CDI
-    ).order_by(MarketIndexRate.date_ref.desc()).first()
 
-    start = (latest[0] + timedelta(days=1)) if latest else (date.today() - timedelta(days=730))
-    end = date.today()
-
-    if start > end:
-        return {"message": "Dados já atualizados", "latest": latest[0].isoformat()}
-
-    svc = MarketDataService(db)
-    stats = await svc.update_rates_for_period(start, end)
-
-    return {
-        "message": f"Atualizado: {stats['total_fetched']} registros",
-        "period": f"{start} a {end}",
-        **stats,
-    }
+@router.post("/market-data/refresh")
+async def refresh_market_data(
+    db: Session = Depends(get_db),
+    _auth: None = Depends(require_sync_access),
+):
+    """Atualização de dados de mercado para o cron mensal (X-Sync-Token) ou JWT.
+    CDI incremental + IPCA re-busca janela larga (pega os prints mensais atrasados)."""
+    from app.services.market_data_service import MarketDataService
+    stats = await MarketDataService(db).refresh()
+    return {"message": f"Atualizado: {stats['total_fetched']} registros", **stats}

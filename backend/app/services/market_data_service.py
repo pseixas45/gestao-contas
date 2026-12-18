@@ -105,6 +105,41 @@ class MarketDataService:
 
         return stats
 
+    async def refresh(self) -> Dict:
+        """Atualiza CDI e IPCA do BCB de forma robusta.
+
+        - CDI (diário): incremental a partir da última data.
+        - IPCA (mensal, publicado ~40 dias depois do mês de referência): re-busca
+          os últimos ~150 dias (o dedup ignora os já existentes), senão o print
+          atrasado de um mês nunca entra na janela e o IPCA fica eternamente para
+          trás (bug anterior: o start era ancorado no CDI, que avança todo dia).
+        """
+        from app.models.market_data import MarketIndexRate, MarketIndexCode
+        today = date.today()
+
+        def _latest(code):
+            r = (self.db.query(MarketIndexRate.date_ref)
+                 .filter(MarketIndexRate.index_code == code)
+                 .order_by(MarketIndexRate.date_ref.desc()).first())
+            return r[0] if r else None
+
+        stats = {"total_fetched": 0, "errors": []}
+
+        lc = _latest(MarketIndexCode.CDI)
+        start_cdi = (lc + timedelta(days=1)) if lc else (today - timedelta(days=730))
+        if start_cdi <= today:
+            s = await self.update_rates_for_period(start_cdi, today, [MarketIndexCode.CDI])
+            stats["total_fetched"] += s["total_fetched"]
+            stats["errors"] += s["errors"]
+
+        li = _latest(MarketIndexCode.IPCA)
+        base = (li + timedelta(days=1)) if li else (today - timedelta(days=730))
+        start_ipca = min(base, today - timedelta(days=150))
+        s = await self.update_rates_for_period(start_ipca, today, [MarketIndexCode.IPCA])
+        stats["total_fetched"] += s["total_fetched"]
+        stats["errors"] += s["errors"]
+        return stats
+
     async def _fetch_series(self, series_code: int, start_date: date, end_date: date) -> List[Dict]:
         """Busca série temporal do BCB via SGS API."""
         di = start_date.strftime("%d/%m/%Y")

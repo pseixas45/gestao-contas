@@ -83,6 +83,9 @@ function AssetRow({ a, refYm, metrics, basis }: { a: AssetYieldSeries; refYm: st
                 {a.ir_exempt && (
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">isento IR</span>
                 )}
+                {a.is_outlier && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-semibold" title="Base inicial minúscula ou % absurda — rentabilidade não confiável">outlier</span>
+                )}
               </div>
               <div className="text-xs text-slate-400">
                 {[a.ticker, a.asset_class, a.contracted_rate].filter(Boolean).join(' · ')}
@@ -245,6 +248,7 @@ export default function RentabilidadePage() {
   const [rateOp, setRateOp] = useState<'' | 'gt' | 'lt'>('');
   const [rateVal, setRateVal] = useState('');
   const [basis, setBasis] = useState<Basis>('market');
+  const [hideOutliers, setHideOutliers] = useState(true);
   const [sortKey, setSortKey] = useState<SortKey>('value');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const toggleSort = (k: SortKey) => {
@@ -271,6 +275,7 @@ export default function RentabilidadePage() {
     const rv = parseFloat(rateVal);
     const rateActive = rateOp && !Number.isNaN(rv);
     const filtered = data.assets
+      .filter((a) => !hideOutliers || !a.is_outlier)
       .filter((a) => !bankFilter || a.bank === bankFilter)
       .filter((a) => !classFilter || a.asset_class === classFilter)
       .map((a) => ({ a, metrics: computeMetrics(a, effectiveYm, basis) }))
@@ -284,7 +289,12 @@ export default function RentabilidadePage() {
         : (num(x.metrics[sortKey]) - num(y.metrics[sortKey]));
       return cmp * dir;
     });
-  }, [data, effectiveYm, classFilter, bankFilter, rateOp, rateVal, sortKey, sortDir, basis]);
+  }, [data, effectiveYm, classFilter, bankFilter, rateOp, rateVal, sortKey, sortDir, basis, hideOutliers]);
+
+  const outlierCount = useMemo(
+    () => (data?.assets || []).filter((a) => a.is_outlier).length,
+    [data],
+  );
 
   const alertMonths = (data?.reconciliation || []).filter((r) => r.unlinked_flow > 1000);
 
@@ -334,6 +344,12 @@ export default function RentabilidadePage() {
                   </button>
                 ))}
               </div>
+              {outlierCount > 0 && (
+                <label className="flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none" title="Ativos com base inicial minúscula distorcem a rentabilidade">
+                  <input type="checkbox" checked={hideOutliers} onChange={(e) => setHideOutliers(e.target.checked)} className="rounded border-slate-300" />
+                  ocultar outliers ({outlierCount})
+                </label>
+              )}
               <div>
                 <label className="text-xs text-slate-500 mr-1">Mês</label>
                 <select

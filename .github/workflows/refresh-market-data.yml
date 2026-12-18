@@ -1,0 +1,38 @@
+name: Refresh Market Data (CDI/IPCA)
+
+# Atualiza CDI e IPCA do BCB. O IPCA é mensal e sai ~dia 10 do mês seguinte;
+# rodamos no dia 15 para garantir que o print do mês anterior já esteja publicado.
+# O refresh é idempotente (dedup), então rodar sem novidade é inofensivo.
+on:
+  schedule:
+    # Dia 15 de cada mês, 12:00 UTC (09:00 BRT)
+    - cron: "0 12 15 * *"
+  workflow_dispatch: {}  # permite rodar manualmente pela aba Actions
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: POST /api/v1/investments/market-data/refresh
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          API_URL: ${{ vars.SYNC_API_URL }}
+        run: |
+          set -euo pipefail
+          BASE="${API_URL:-https://gestao-contas-api.onrender.com}"
+          echo "Chamando $BASE/api/v1/investments/market-data/refresh"
+          # Render free pode hibernar: timeout generoso + retries (acorda no 1o request).
+          http_code=$(curl -sS -o /tmp/resp.json -w "%{http_code}" \
+            --retry 5 --retry-delay 30 --retry-connrefused \
+            --connect-timeout 60 --max-time 300 \
+            -X POST "$BASE/api/v1/investments/market-data/refresh" \
+            -H "X-Sync-Token: $SYNC_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}')
+          echo "HTTP $http_code"
+          cat /tmp/resp.json || true
+          echo
+          if [ "$http_code" -ge 400 ]; then
+            echo "::error::market-data/refresh retornou $http_code"
+            exit 1
+          fi

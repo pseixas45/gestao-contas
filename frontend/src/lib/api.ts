@@ -963,6 +963,7 @@ export interface AssetYieldSeries {
   current_value: number;
   yield_total_value: number;
   yield_accum_pct: number;
+  is_outlier?: boolean;
   curve_current?: number | null;
   curve_accum_pct?: number | null;
   months: AssetYieldMonth[];
