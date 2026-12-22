@@ -865,6 +865,8 @@ export interface PortfolioOverview {
   ytd_yield_cash?: number | null;         // (3a) rendimento em caixa YTD
   ytd_yield_market?: number | null;       // (3b) marcação a mercado YTD
   ytd_yield_pct?: number | null;          // (5) Rentabilidade acumulada no ano (%)
+  monthly_caixa_nao_atribuido?: number | null;  // resíduo não-ativo do mês (caixa/corretora)
+  ytd_caixa_nao_atribuido?: number | null;       // resíduo não-ativo acumulado no ano
   reference_date: string | null;
   accounts: Array<{
     account_id: number;
@@ -883,6 +885,7 @@ export interface HistoryPoint {
   yield_pct?: number;       // (3) Rentabilidade do mês (%)
   variacao?: number;
   aporte?: number;          // (2) Aporte do mês (R$)
+  caixa_nao_atribuido?: number;  // resíduo não explicado por ativo (caixa/corretora)
 }
 
 export interface ExposureData {

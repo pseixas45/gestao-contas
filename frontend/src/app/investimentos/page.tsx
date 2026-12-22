@@ -198,8 +198,8 @@ export default function InvestimentosDashboardPage() {
 
         {hasData && (
           <>
-            {/* KPIs — ordem: Patrimônio · Variação · Aporte · Rendimento (R$/%) · Rentab. ano */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+            {/* KPIs — ordem: Patrimônio · Variação · Aporte · Rendimento · Não atribuído · Rentab. ano */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
               <StatCard
                 title="Patrimônio Total"
                 value={formatCurrency(overview.total_value)}
@@ -240,7 +240,17 @@ export default function InvestimentosDashboardPage() {
                 }
                 icon={TrendingUp}
                 color={overview.monthly_yield_value != null && overview.monthly_yield_value >= 0 ? 'emerald' : 'rose'}
-                info="Rendimento = Variação − Aporte − |Juros/IOF|. Mês (com quebra Caixa/Marcação no subtítulo) e acumulado no ano (R$ e % time-weighted). 'Em caixa' = cupom/juros creditado; 'Marcação' = valorização das posições."
+                info="Rendimento = soma da rentabilidade por ATIVO (mesmo motor da tela 'Rentabilidade por Ativo'; os totais batem). Mês (quebra Caixa/Marcação no subtítulo) e acumulado no ano (R$ e % time-weighted). O que a variação de patrimônio não explica via Aporte + Rendimento aparece no card 'Não Atribuído'."
+              />
+              <StatCard
+                title="Não Atribuído"
+                valueLabel="Mês"
+                value={overview.monthly_caixa_nao_atribuido != null ? formatCurrency(overview.monthly_caixa_nao_atribuido) : '—'}
+                secondary={overview.ytd_caixa_nao_atribuido != null ? { label: 'Ano', value: formatCurrency(overview.ytd_caixa_nao_atribuido), positive: overview.ytd_caixa_nao_atribuido >= 0 } : undefined}
+                subtitle="Caixa / fluxos não vinculados"
+                icon={PiggyBank}
+                color="violet"
+                info="Resíduo que o rendimento por ativo não explica: caixa da corretora, juros/IOF e aplicações/resgates ainda não vinculados a um ativo. Fecha a identidade: Variação = Aporte + Rendimento + Não Atribuído. Reduz à medida que os lançamentos são vinculados na tela de ajuste."
               />
               <StatCard
                 title="Rentabilidade no Ano"

@@ -458,6 +458,41 @@ def _monthly_flows(db: Session, bank_id: Optional[int] = None) -> Dict[str, Dict
     return flows
 
 
+def _asset_month_yield_agg(
+    db: Session, cache: "_SnapshotCache", marking: str, tax: str,
+) -> Dict[str, Decimal]:
+    """Soma, por mês (YYYY-MM), o rendimento dos ativos das contas do `cache`.
+
+    Fonte ÚNICA de rentabilidade: o dashboard/overview/history derivam o
+    rendimento daqui, de modo que o total bate EXATO com a soma da tela de
+    rentabilidade por ativo (mesmo motor em todas as telas). O resíduo
+    (Δpatrimônio − aporte − rendimento) vira 'caixa/não atribuído'.
+
+    IMPORTANTE: o motor por-ativo NÃO é invariante ao filtro de contas (o conjunto
+    de meses muda o base_month e a cobertura). Por isso rodamos SEM filtro (idêntico
+    à tela por-ativo) e só FILTRAMOS a soma pelas contas do ativo — senão o número
+    por banco do dashboard divergiria da tela por-ativo. O resultado completo é
+    memoizado no cache (por marking/tax) p/ as várias chamadas do mesmo request.
+    """
+    want = set(cache.account_ids) if cache.account_ids else None
+    memo = getattr(cache, "_ay_memo", None)
+    if memo is None:
+        memo = {}
+        cache._ay_memo = memo
+    key = (marking, tax)
+    res = memo.get(key)
+    if res is None:
+        res = get_asset_yield_series(db, marking=marking, tax=tax, light=True)
+        memo[key] = res
+    agg: Dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    for a in res["assets"]:
+        if want is not None and not (set(a.get("account_ids", [])) & want):
+            continue
+        for m in a["months"]:
+            agg[m["date"]] += Decimal(str(m["yield_value"]))
+    return agg
+
+
 def get_investment_series(
     db: Session, cache: Optional[_SnapshotCache] = None,
     marking: str = MARKING_MARKET, tax: str = TAX_GROSS,
@@ -480,6 +515,11 @@ def get_investment_series(
     # misturaria fluxos de todos os bancos. Com vários bancos (visão geral), None.
     _flow_bank_ids = {a.bank_id for a in cache.accounts if a.bank_id}
     flows = _monthly_flows(db, bank_id=next(iter(_flow_bank_ids)) if len(_flow_bank_ids) == 1 else None)
+    # Fonte ÚNICA de rentabilidade: o rendimento mensal vem do motor por-ativo
+    # (soma dos ativos), p/ bater EXATO com a tela de rentabilidade por ativo.
+    # Patrimônio/variação/aporte seguem como antes; o que o motor por-ativo não
+    # explica (caixa, fluxos de corretora não vinculados) vira 'caixa_nao_atribuido'.
+    asset_yield = _asset_month_yield_agg(db, cache, marking, tax)
 
     series: List[Dict[str, Any]] = []
     prev_v: Optional[Decimal] = None
@@ -500,14 +540,18 @@ def get_investment_series(
         if prev_v is None:
             variacao = Decimal("0")
             yield_value = Decimal("0")
+            caixa = Decimal("0")
             yield_ratio = 0.0
             aportado_cum = v  # base = patrimônio inicial
         else:
             variacao = v - prev_v
-            # Rendimento NÃO entra aqui porque já está embutido no aporte (que o
-            # subtrai). Assim fecha limpo: variação = aporte + rendimento.
-            # Juros (cat 14) é despesa lançada negativa → subtrai o módulo.
-            yield_value = variacao - aporte - abs(juros)
+            # Rendimento = soma do motor por-ativo (autoridade única); bate com a
+            # tela de rentabilidade por ativo por construção.
+            yield_value = asset_yield.get(ym, Decimal("0"))
+            # Não atribuído = o que a variação de patrimônio NÃO explica via
+            # aporte + rendimento-por-ativo: caixa da corretora, juros/IOF e
+            # fluxos não vinculados a ativo. Fecha: variação = aporte + rend + caixa.
+            caixa = variacao - aporte - yield_value
             yield_ratio = float(yield_value / prev_v) if prev_v else 0.0
             aportado_cum = aportado_cum + aporte
 
@@ -526,6 +570,7 @@ def get_investment_series(
             "yield_value": float(yield_value),
             "yield_cash": float(yield_cash),      # rendimento em caixa (cupom/juros líq.)
             "yield_market": float(yield_market),  # marcação a mercado (valorização)
+            "caixa_nao_atribuido": float(caixa),  # resíduo não explicado por ativo
             "yield_pct": round(yield_ratio * 100, 2),
             "yield_ratio": yield_ratio,  # sem arredondar (p/ acumulado)
         })
@@ -625,6 +670,7 @@ def get_portfolio_overview(
     ytd_change = sum((s["variacao"] for s in ytd_pts), 0.0)
     ytd_contribution = sum((s["aporte"] for s in ytd_pts), 0.0)
     ytd_yield_value = sum((s["yield_value"] for s in yytd_pts), 0.0)
+    ytd_caixa = sum((s.get("caixa_nao_atribuido", 0.0) for s in yytd_pts), 0.0)
     ytd_yield_cash = sum((s.get("yield_cash", 0.0) for s in yytd_pts), 0.0)
     ytd_yield_market = sum((s.get("yield_market", 0.0) for s in yytd_pts), 0.0)
     return {
@@ -635,12 +681,14 @@ def get_portfolio_overview(
         "monthly_yield_value": ypoint["yield_value"],        # (3) Rendimento do mês (líq. se tax=net)
         "monthly_yield_cash": ypoint.get("yield_cash"),      # (3a) em caixa (cupom/juros)
         "monthly_yield_market": ypoint.get("yield_market"),  # (3b) marcação a mercado
+        "monthly_caixa_nao_atribuido": ypoint.get("caixa_nao_atribuido"),  # resíduo não-ativo do mês
         "monthly_yield_pct": ypoint["yield_pct"],            # (3) Rentabilidade do mês (%)
         "ytd_change": ytd_change,                            # (1) Variação acumulada no ano (R$)
         "ytd_contribution": ytd_contribution,               # (2) Aporte acumulado no ano (R$)
         "ytd_yield_value": ytd_yield_value,                 # (3) Rendimento acumulado no ano (R$)
         "ytd_yield_cash": ytd_yield_cash,                   # (3a) rendimento em caixa YTD
         "ytd_yield_market": ytd_yield_market,               # (3b) marcação a mercado YTD
+        "ytd_caixa_nao_atribuido": ytd_caixa,               # resíduo não-ativo acumulado no ano
         "ytd_yield_pct": ytd,                                # (5) Rentabilidade acumulada no ano (%)
         "tax": tax,
         # compat: rentabilidade "total" agora reflete o acumulado do ano
@@ -989,6 +1037,7 @@ def _effective_ir_rate(asset) -> float:
 def get_asset_yield_series(
     db: Session, carteira_account_id: Optional[int] = None,
     marking: str = MARKING_MIXED, tax: str = TAX_GROSS,
+    account_ids: Optional[List[int]] = None, light: bool = False,
 ) -> Dict[str, Any]:
     """Rentabilidade por ativo, mês a mês e acumulada.
 
@@ -1018,6 +1067,8 @@ def get_asset_yield_series(
         BankAccount.account_type == "INVESTMENT", BankAccount.is_active == True)  # noqa: E712
     if carteira_account_id:
         acc_q = acc_q.filter(BankAccount.id == carteira_account_id)
+    elif account_ids is not None:
+        acc_q = acc_q.filter(BankAccount.id.in_(account_ids or [-1]))
     accounts = acc_q.all()
     if not accounts:
         return {"assets": [], "months": [], "reconciliation": [], "banks": []}
@@ -1203,6 +1254,15 @@ def get_asset_yield_series(
             # assume capital devolvido (resgate/vencimento), não perda de −100%.
             if cur_val == 0 and prev_val and prev_val > 0 and aporte == 0:
                 aporte = -prev_val
+            # Reentrada de capital: posição estava ZERADA (gap de cobertura do extrato
+            # / rotação de identidade do fundo, ex: Flexprev Sinfonia 2↔4↔6) e volta a
+            # ter valor. Capital que reentra NUNCA é rendimento (invariante 0→positivo);
+            # sem isso o valor inteiro virava rendimento fantasma (ex: Sinfonia +R$943k).
+            # Trata como baseline (igual à 1ª aparição) e registra o valor como aporte
+            # p/ o patrimônio reconciliar (o disappear tinha lançado −prev como resgate).
+            reentry = prev_val is not None and prev_val == 0 and cur_val > 0
+            if reentry and aporte == 0:
+                aporte = cur_val
             if prev_val is None:
                 if ym == base_month:
                     # 1º snapshot da série: baseline, sem base de custo anterior
@@ -1216,6 +1276,9 @@ def get_asset_yield_series(
                     # de lote (aporte num lote, valor no outro).
                     base = aporte if aporte > 0 else cur_val
                     rendimento = cupom
+            elif reentry:
+                base = aporte if aporte > 0 else cur_val
+                rendimento = cupom
             else:
                 base = prev_val if prev_val > 0 else (aporte if aporte > 0 else Decimal("0"))
                 rendimento = (cur_val - prev_val) - aporte + cupom
@@ -1253,8 +1316,19 @@ def get_asset_yield_series(
             "yield_total_value": float(total_yield),
             "yield_accum_pct": accum_pct,
             "is_outlier": is_outlier,
+            # contas em que o ativo aparece (p/ o dashboard agregar o rendimento por
+            # banco/conta a partir desta MESMA computação — mesmo motor em todas as
+            # telas, sem recomputar com filtro, o que mudaria base_month/cobertura).
+            "account_ids": sorted(asset_accounts.get(aid, set())),
             "months": month_rows,
         })
+
+    assets_out.sort(key=lambda a: -a["current_value"])
+    if light:
+        # Modo leve p/ o agregador do dashboard (_asset_month_yield_agg): só os
+        # yields por mês. Pula a curva (market data, caro) e a reconciliação.
+        return {"assets": assets_out, "months": months, "reconciliation": [],
+                "banks": [], "marking": marking, "tax": tax}
 
     # ---- Valor na curva (taxa contratada) mês a mês, p/ a visão "Curva" ----
     # Para títulos de RF com taxa, projeta o carrego na taxa contratada a partir

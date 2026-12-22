@@ -638,6 +638,7 @@ def get_dashboard(
             "yield_value": p["yield_value"],
             "yield_cash": p.get("yield_cash"),
             "yield_market": p.get("yield_market"),
+            "caixa_nao_atribuido": p.get("caixa_nao_atribuido"),
             "yield_pct": p["yield_pct"],
         }
         for p in yhistory
