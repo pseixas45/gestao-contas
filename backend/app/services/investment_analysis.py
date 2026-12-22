@@ -487,16 +487,31 @@ def _asset_month_yield_agg(
         memo[marking] = res
     net = tax == TAX_NET
     agg: Dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    # Valor por ativo/mês p/ detectar VENCIMENTOS (ativo presente em m−1 e ausente
+    # em m): o valor dele deve sair da BASE do mês da troca — senão o rendimento do
+    # mês fica diluído (ex: LCA C6 que vence e vira CDB → nosso TWR caía vs o
+    # relatório oficial). `matured[m]` = Σ valor(m−1) dos que venceram entrando em m.
+    _val_by_asset: Dict[int, Dict[str, float]] = {}
     for a in res["assets"]:
         if want is not None and not (set(a.get("account_ids", [])) & want):
             continue
         ir = (a.get("ir_rate") or 0.0) if net else 0.0
+        _vb: Dict[str, float] = {}
         for m in a["months"]:
+            _vb[m["date"]] = m["value"]
             y = m["yield_value"]
             if ir and y > 0:
                 y = y * (1 - ir)  # líquido: IR só sobre ganho (isentos: ir=0)
             agg[m["date"]] += Decimal(str(y))
-    return agg
+        _val_by_asset[a["asset_id"]] = _vb
+    matured: Dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    _all_m = sorted({ym for vb in _val_by_asset.values() for ym in vb})
+    for _i in range(1, len(_all_m)):
+        _prev, _cur = _all_m[_i - 1], _all_m[_i]
+        for _vb in _val_by_asset.values():
+            if _prev in _vb and _cur not in _vb:  # venceu entrando em _cur
+                matured[_cur] += Decimal(str(_vb[_prev]))
+    return agg, matured
 
 
 def get_investment_series(
@@ -525,7 +540,7 @@ def get_investment_series(
     # (soma dos ativos), p/ bater EXATO com a tela de rentabilidade por ativo.
     # Patrimônio/variação/aporte seguem como antes; o que o motor por-ativo não
     # explica (caixa, fluxos de corretora não vinculados) vira 'caixa_nao_atribuido'.
-    asset_yield = _asset_month_yield_agg(db, cache, marking, tax)
+    asset_yield, asset_matured = _asset_month_yield_agg(db, cache, marking, tax)
 
     series: List[Dict[str, Any]] = []
     prev_v: Optional[Decimal] = None
@@ -563,7 +578,10 @@ def get_investment_series(
             # aporte + rendimento-por-ativo: caixa da corretora, juros/IOF e
             # fluxos não vinculados a ativo. Fecha: variação = aporte + rend + caixa.
             caixa = variacao - aporte - yield_value
-            yield_ratio = float(yield_value / prev_v_gross) if prev_v_gross else 0.0
+            # Base da rentabilidade = patrimônio bruto MENOS os ativos que venceram
+            # entrando neste mês (o valor deles não deve diluir o rendimento do mês).
+            base_ret = prev_v_gross - asset_matured.get(ym, Decimal("0"))
+            yield_ratio = float(yield_value / base_ret) if base_ret else 0.0
             aportado_cum = aportado_cum + aporte
 
         # Quebra do rendimento: em caixa (cupom/juros creditado = cat Rendimento,
@@ -1126,6 +1144,14 @@ def get_asset_yield_series(
     # Meses em que CADA conta tem snapshot (p/ não tratar "conta sem foto no mês"
     # como resgate — ex: Itaú/C6 vão só até nov, mas dez existe via XP/OF).
     acc_has_ym: set = set(_last_snap_per_acc_ym.keys())  # {(account_id, ym)}
+    # Último mês com snapshot de cada conta: se o ativo some ANTES disso, venceu
+    # (não é posição atual) — marcamos is_closed p/ a tela não mostrar valor velho.
+    acc_last_ym: Dict[int, str] = {}
+    for (_acc, _ym) in acc_has_ym:
+        if _ym >= cur_ym:
+            continue  # só meses FECHADOS (a série exclui o mês corrente)
+        if _acc not in acc_last_ym or _ym > acc_last_ym[_acc]:
+            acc_last_ym[_acc] = _ym
     asset_accounts: Dict[int, set] = defaultdict(set)    # {asset_id: {account_id}}
 
     asset_meta: Dict[int, Dict[str, Any]] = {}
@@ -1332,6 +1358,11 @@ def get_asset_yield_series(
             # banco/conta a partir desta MESMA computação — mesmo motor em todas as
             # telas, sem recomputar com filtro, o que mudaria base_month/cobertura).
             "account_ids": sorted(asset_accounts.get(aid, set())),
+            # Posição vencida/encerrada: sumiu dos snapshots antes do último mês da
+            # conta (ex: LCA C6 que venceu). A tela esconde por padrão p/ o total
+            # não inflar com valor velho.
+            "is_closed": bool(month_rows and acc_set and month_rows[-1]["date"] < max(
+                (acc_last_ym.get(_ac, "") for _ac in acc_set), default="")),
             "months": month_rows,
         })
 
@@ -1440,14 +1471,27 @@ def get_asset_yield_series(
         _gset = set(_gids)
         _yld_by_ym: Dict[str, float] = defaultdict(float)
         _yld_net_by_ym: Dict[str, float] = defaultdict(float)
+        _val_by_asset_g: Dict[int, Dict[str, float]] = {}
         for _a in assets_out:
             if not (set(_a.get("account_ids", [])) & _gset):
                 continue
             _ir = _a.get("ir_rate") or 0.0
+            _vbg: Dict[str, float] = {}
             for _m in _a["months"]:
                 _y = _m["yield_value"]
                 _yld_by_ym[_m["date"]] += _y
                 _yld_net_by_ym[_m["date"]] += (_y * (1 - _ir) if (_ir and _y > 0) else _y)
+                _vbg[_m["date"]] = _m["value"]
+            _val_by_asset_g[_a["asset_id"]] = _vbg
+        # Vencimentos: Σ valor(m−1) dos ativos presentes em m−1 e ausentes em m —
+        # saem da base do mês da troca (senão diluem o rendimento). Igual ao dashboard.
+        _matured_g: Dict[str, float] = defaultdict(float)
+        _ams = sorted({ym for vb in _val_by_asset_g.values() for ym in vb})
+        for _j in range(1, len(_ams)):
+            _p, _c = _ams[_j - 1], _ams[_j]
+            for _vbg in _val_by_asset_g.values():
+                if _p in _vbg and _c not in _vbg:
+                    _matured_g[_c] += _vbg[_p]
         _gcache = _SnapshotCache(db, account_ids=_gids)
         _pseries: List[Dict[str, Any]] = []
         _prev_v: Optional[Decimal] = None
@@ -1456,7 +1500,7 @@ def get_asset_yield_series(
             if _ym >= cur_ym:
                 continue
             _v = _gcache.sum_total_basis(_d, marking, TAX_GROSS)  # base sempre bruta
-            _base = 0.0 if (_prev_v is None or _prev_v == 0) else float(_prev_v)
+            _base = 0.0 if (_prev_v is None or _prev_v == 0) else (float(_prev_v) - _matured_g.get(_ym, 0.0))
             _ratio = 0.0 if not _base else _yld_by_ym.get(_ym, 0.0) / _base
             _ratio_net = 0.0 if not _base else _yld_net_by_ym.get(_ym, 0.0) / _base
             _pseries.append({"date": _ym, "yield_ratio": _ratio, "yield_ratio_net": _ratio_net})

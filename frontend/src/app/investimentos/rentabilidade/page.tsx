@@ -258,19 +258,24 @@ export default function RentabilidadePage() {
   const [bankFilter, setBankFilter] = useState('');
   const [rateOp, setRateOp] = useState<'' | 'gt' | 'lt'>('');
   const [rateVal, setRateVal] = useState('');
-  const { marking, tax } = useBasis();
+  const { marking } = useBasis();
   const basis: Basis = marking === 'mixed' ? 'mixed' : 'market';
-  const showNet = tax === 'net';
+  // A tela SEMPRE mostra bruto e líquido lado a lado (não depende do toggle global
+  // de imposto) — assim o líquido fica sempre visível junto do bruto.
+  const showNet = true;
   const [hideOutliers, setHideOutliers] = useState(true);
+  const [showClosed, setShowClosed] = useState(false);  // esconde vencidas por padrão
   const [sortKey, setSortKey] = useState<SortKey>('value');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const toggleSort = (k: SortKey) => {
     if (k === sortKey) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
     else { setSortKey(k); setSortDir(k === 'name' ? 'asc' : 'desc'); }
   };
+  // Sempre busca bruto: o líquido é derivado no front (colunas via ir_rate; Total
+  // via portfolio.yield_ratio_net). A tela mostra bruto e líquido lado a lado.
   const { data, isLoading } = useQuery({
-    queryKey: ['asset-yield', marking, tax],
-    queryFn: () => investmentsApi.assetYield(undefined, marking, tax),
+    queryKey: ['asset-yield', marking],
+    queryFn: () => investmentsApi.assetYield(undefined, marking, 'gross'),
   });
 
   // mês de referência = último disponível (default)
@@ -288,6 +293,7 @@ export default function RentabilidadePage() {
     const rv = parseFloat(rateVal);
     const rateActive = rateOp && !Number.isNaN(rv);
     const filtered = data.assets
+      .filter((a) => showClosed || !a.is_closed)
       .filter((a) => !hideOutliers || !a.is_outlier)
       .filter((a) => !bankFilter || a.bank === bankFilter)
       .filter((a) => !classFilter || a.asset_class === classFilter)
@@ -302,7 +308,12 @@ export default function RentabilidadePage() {
         : (num(x.metrics[sortKey]) - num(y.metrics[sortKey]));
       return cmp * dir;
     });
-  }, [data, effectiveYm, classFilter, bankFilter, rateOp, rateVal, sortKey, sortDir, basis, hideOutliers]);
+  }, [data, effectiveYm, classFilter, bankFilter, rateOp, rateVal, sortKey, sortDir, basis, hideOutliers, showClosed]);
+
+  const closedCount = useMemo(
+    () => (data?.assets || []).filter((a) => a.is_closed).length,
+    [data],
+  );
 
   const outlierCount = useMemo(
     () => (data?.assets || []).filter((a) => a.is_outlier).length,
@@ -391,6 +402,12 @@ export default function RentabilidadePage() {
                 <label className="flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none" title="Ativos com base inicial minúscula distorcem a rentabilidade">
                   <input type="checkbox" checked={hideOutliers} onChange={(e) => setHideOutliers(e.target.checked)} className="rounded border-slate-300" />
                   ocultar outliers ({outlierCount})
+                </label>
+              )}
+              {closedCount > 0 && (
+                <label className="flex items-center gap-1.5 text-xs text-slate-500 cursor-pointer select-none" title="Posições vencidas/encerradas que sumiram dos extratos (valor é o último visto)">
+                  <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} className="rounded border-slate-300" />
+                  mostrar vencidas ({closedCount})
                 </label>
               )}
               <div>

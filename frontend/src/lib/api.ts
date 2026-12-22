@@ -974,6 +974,7 @@ export interface AssetYieldSeries {
   yield_total_value: number;
   yield_accum_pct: number;
   is_outlier?: boolean;
+  is_closed?: boolean;  // posição vencida/encerrada (sumiu dos snapshots) — valor é o último visto
   curve_current?: number | null;
   curve_accum_pct?: number | null;
   months: AssetYieldMonth[];
