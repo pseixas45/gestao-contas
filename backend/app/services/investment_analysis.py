@@ -1349,10 +1349,15 @@ def get_asset_yield_series(
     import calendar as _cal
     from app.services.curve_value_service import CurveValueService
     curve_svc = CurveValueService(db)
+    # Exige a TAXA (rate_spread) configurada: sem ela a curva não projeta e fica
+    # chapada no valor inicial (0% na mista) — ex: 3 CDBs C6 Prefixado com
+    # rate_index=PRE mas spread=None. Nesse caso o ativo NÃO entra na curva e a
+    # tela cai para MERCADO (curve_current=None → assetUsesCurve=false no front).
     rate_assets = {
         a.id: a for a in db.query(Asset).filter(
             Asset.id.in_([x["asset_id"] for x in assets_out] or [-1]),
-            Asset.rate_index.isnot(None), Asset.application_date.isnot(None)).all()
+            Asset.rate_index.isnot(None), Asset.application_date.isnot(None),
+            Asset.rate_spread.isnot(None), Asset.rate_spread != 0).all()
     }
     for a in assets_out:
         asset = rate_assets.get(a["asset_id"])
