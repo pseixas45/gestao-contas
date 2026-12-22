@@ -1072,6 +1072,10 @@ def get_asset_yield_series(
     # rendimento quando não há fluxo vinculado; o resíduo da variação de saldo
     # vira aporte/resgate (separa amortização, resgate parcial e aporte extra).
     rep_pct_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(dict)
+    # Rendimento R$ do mês REPORTADO pelo extrato (ex: Itaú "Rendimento no mês"),
+    # quando não há % reportado nem fluxo vinculado. Mesma lógica do rep_pct, mas
+    # o extrato já dá o valor em R$ — o resíduo da variação de saldo vira aporte.
+    rep_rend_by_asset_ym: Dict[int, Dict[str, Decimal]] = defaultdict(dict)
     for p in positions:
         if p.snapshot_id not in _repr_snap_ids:
             continue  # ignora snapshots intermediários do mês (mantém só o último)
@@ -1079,6 +1083,10 @@ def get_asset_yield_series(
         ym = ym_of_snap[p.snapshot_id]
         if p.yield_gross_pct is not None:
             rep_pct_by_asset_ym[aid][ym] = p.yield_gross_pct
+        if p.yield_month_value is not None:
+            rep_rend_by_asset_ym[aid][ym] = (
+                rep_rend_by_asset_ym[aid].get(ym, Decimal("0")) + p.yield_month_value
+            )
         asset_accounts[aid].add(snap_acc[p.snapshot_id])
         value_by_asset_ym[aid][ym] += p.value or Decimal("0")
         if p.value_invested is not None:
@@ -1142,33 +1150,50 @@ def get_asset_yield_series(
             if acc_set and not any((acc, ym) in acc_has_ym for acc in acc_set):
                 continue
             val = vseries.get(ym)
-            if has_flows:
-                f = fseries.get(ym)
-                aplic = f["aplic_abs"] if f else Decimal("0")
-                resg = f["resg_net"] if f else Decimal("0")
-                cupom = f["cupom"] if f else Decimal("0")
+            # Fluxo vinculado é por MÊS, não por ativo: um ativo com fluxo em alguns
+            # meses (ex: PRIVILEGE a partir de 2026) pode não ter lançamento noutros
+            # (2025). Nesses meses sem fluxo, cai nas fontes reportadas pelo extrato.
+            f = fseries.get(ym) if has_flows else None
+            rep = rep_pct_by_asset_ym.get(aid, {}).get(ym)
+            rep_rend = rep_rend_by_asset_ym.get(aid, {}).get(ym)
+            cur_vinv = vinvseries.get(ym)
+            if rep is not None and prev_val is not None and prev_val > 0 and val is not None:
+                # Rendimento = saldo anterior × % reportado (C6); o resíduo da
+                # variação de saldo é aporte/resgate (amortização, resgate
+                # parcial, aporte extra) — NÃO rendimento. Corrige os saltos
+                # (ex: C6 Exclusivo +17k = aporte) e as quedas (amortização
+                # da CRI MRV, resgate do +Comodidade) que viravam rendimento.
+                cupom = Decimal("0")
+                yield_rep = prev_val * rep / Decimal("100")
+                aporte = val - prev_val - yield_rep
+            elif rep_rend is not None and prev_val is not None and prev_val > 0 and val is not None:
+                # Rendimento R$ reportado pelo extrato do Itaú ("Rendimento no
+                # mês") — fonte de verdade, mais confiável que o fluxo vinculado
+                # reconstruído (que não bate em meses de come-cotas/ajuste). O
+                # resíduo da variação de saldo vira aporte/resgate. Sem isso,
+                # aportes/resgates em fundos usados como caixa (ex: PRIVILEGE RF
+                # DI) viravam rendimento e inflavam a rentabilidade (ex: +164%
+                # num mês de aporte → 107% acumulado).
+                cupom = Decimal("0")
+                aporte = val - prev_val - rep_rend
+            elif f is not None:
+                # Fluxo vinculado do MÊS (não por ativo): aplicações/resgates/cupom
+                # casados a lançamentos. Decidido mês a mês — um ativo com fluxo em
+                # alguns meses NÃO assume aporte 0 nos meses sem lançamento; esses
+                # caem para value_invested/zero abaixo (ex: chamada de capital não
+                # vinculada do SPX, que virava rendimento).
+                aplic = f["aplic_abs"]
+                resg = f["resg_net"]
+                cupom = f["cupom"]
                 aporte = aplic - resg
             else:
-                # Sem fluxo vinculado (Itaú/C6).
-                f = None
+                # Sem fonte reportada nem fluxo neste mês: usa Δvalue_invested se
+                # houver (ex: CDB-DI Itaú com resgate parcial); senão aporte 0.
                 cupom = Decimal("0")
-                rep = rep_pct_by_asset_ym.get(aid, {}).get(ym)
-                if rep is not None and prev_val is not None and prev_val > 0 and val is not None:
-                    # Rendimento = saldo anterior × % reportado; o resíduo da
-                    # variação de saldo é aporte/resgate (amortização, resgate
-                    # parcial, aporte extra) — NÃO rendimento. Corrige os saltos
-                    # (ex: C6 Exclusivo +17k = aporte) e as quedas (amortização
-                    # da CRI MRV, resgate do +Comodidade) viravam rendimento.
-                    yield_rep = prev_val * rep / Decimal("100")
-                    aporte = val - prev_val - yield_rep
+                if cur_vinv is not None and prev_vinv is not None:
+                    aporte = cur_vinv - prev_vinv
                 else:
-                    cur_vinv = vinvseries.get(ym)
-                    if cur_vinv is not None and prev_vinv is not None:
-                        aporte = cur_vinv - prev_vinv
-                    else:
-                        aporte = Decimal("0")
-                    if cur_vinv is not None:
-                        prev_vinv = cur_vinv
+                    aporte = Decimal("0")
             # valor corrente: se não há posição no mês mas houve antes, usa 0
             # (ativo resgatado); se nunca houve, pula até aparecer.
             if val is None and prev_val is None and not f and aporte == 0:
@@ -1208,6 +1233,11 @@ def get_asset_yield_series(
                 "yield_ratio": ratio,  # sem arredondar (p/ acumular 12m/ano no front)
             })
             prev_val = cur_val
+            # prev_vinv acompanha TODO mês (não só quando o ramo value_invested é
+            # usado): senão um Δvalue_invested ocorrido num mês de fluxo/reportado
+            # ressurgia como aporte fantasma no mês seguinte (ex: COMGAS).
+            if cur_vinv is not None:
+                prev_vinv = cur_vinv
 
         if not month_rows:
             continue
