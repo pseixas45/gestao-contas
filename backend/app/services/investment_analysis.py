@@ -479,17 +479,23 @@ def _asset_month_yield_agg(
     if memo is None:
         memo = {}
         cache._ay_memo = memo
-    key = (marking, tax)
-    res = memo.get(key)
+    # O motor por-ativo ignora `tax` no yield (rende bruto); o líquido é aplicado
+    # AQUI, por ativo (IR sobre o ganho). Logo memoiza por marking só (1 cálculo).
+    res = memo.get(marking)
     if res is None:
-        res = get_asset_yield_series(db, marking=marking, tax=tax, light=True)
-        memo[key] = res
+        res = get_asset_yield_series(db, marking=marking, tax=TAX_GROSS, light=True)
+        memo[marking] = res
+    net = tax == TAX_NET
     agg: Dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
     for a in res["assets"]:
         if want is not None and not (set(a.get("account_ids", [])) & want):
             continue
+        ir = (a.get("ir_rate") or 0.0) if net else 0.0
         for m in a["months"]:
-            agg[m["date"]] += Decimal(str(m["yield_value"]))
+            y = m["yield_value"]
+            if ir and y > 0:
+                y = y * (1 - ir)  # líquido: IR só sobre ganho (isentos: ir=0)
+            agg[m["date"]] += Decimal(str(y))
     return agg
 
 
@@ -523,6 +529,7 @@ def get_investment_series(
 
     series: List[Dict[str, Any]] = []
     prev_v: Optional[Decimal] = None
+    prev_v_gross: Optional[Decimal] = None
     aportado_cum = Decimal("0")
     cur_ym = date.today().strftime("%Y-%m")  # mês corrente não fechou
     for d in cache.distinct_dates:
@@ -532,6 +539,10 @@ def get_investment_series(
             # semanais do Open Finance) é parcial -> não entra na série mensal.
             continue
         v = cache.sum_total_basis(d, marking, tax)
+        # Base da RENTABILIDADE é sempre o patrimônio BRUTO: o líquido reduz o
+        # rendimento (numerador), não a base — senão o % líquido ficaria MAIOR que
+        # o bruto (base menor). Assim líquido ≤ bruto sempre.
+        v_gross = v if tax == TAX_GROSS else cache.sum_total_basis(d, marking, TAX_GROSS)
         f = flows.get(ym)
         aporte = f["aporte"] if f else Decimal("0")
         rend_cat = f["rend"] if f else Decimal("0")
@@ -545,14 +556,14 @@ def get_investment_series(
             aportado_cum = v  # base = patrimônio inicial
         else:
             variacao = v - prev_v
-            # Rendimento = soma do motor por-ativo (autoridade única); bate com a
-            # tela de rentabilidade por ativo por construção.
+            # Rendimento = soma do motor por-ativo (autoridade única; já líquido de
+            # IR se tax=net). Bate com a tela de rentabilidade por ativo.
             yield_value = asset_yield.get(ym, Decimal("0"))
             # Não atribuído = o que a variação de patrimônio NÃO explica via
             # aporte + rendimento-por-ativo: caixa da corretora, juros/IOF e
             # fluxos não vinculados a ativo. Fecha: variação = aporte + rend + caixa.
             caixa = variacao - aporte - yield_value
-            yield_ratio = float(yield_value / prev_v) if prev_v else 0.0
+            yield_ratio = float(yield_value / prev_v_gross) if prev_v_gross else 0.0
             aportado_cum = aportado_cum + aporte
 
         # Quebra do rendimento: em caixa (cupom/juros creditado = cat Rendimento,
@@ -575,6 +586,7 @@ def get_investment_series(
             "yield_ratio": yield_ratio,  # sem arredondar (p/ acumulado)
         })
         prev_v = v
+        prev_v_gross = v_gross
     return series
 
 
@@ -1416,14 +1428,21 @@ def get_asset_yield_series(
             _bb[_a.bank_id].append(_a.id)
     for _bid, _ids in _bb.items():
         _groups[str(_bid)] = _ids
+    # Base é sempre o patrimônio BRUTO; expõe ratio BRUTO e LÍQUIDO (IR por ativo
+    # sobre o ganho) p/ o frontend mostrar as duas colunas sem reaplicar IR. Líquido
+    # ≤ bruto por construção (reduz o numerador, mantém a base).
     for _gk, _gids in _groups.items():
         _gset = set(_gids)
         _yld_by_ym: Dict[str, float] = defaultdict(float)
+        _yld_net_by_ym: Dict[str, float] = defaultdict(float)
         for _a in assets_out:
             if not (set(_a.get("account_ids", [])) & _gset):
                 continue
+            _ir = _a.get("ir_rate") or 0.0
             for _m in _a["months"]:
-                _yld_by_ym[_m["date"]] += _m["yield_value"]
+                _y = _m["yield_value"]
+                _yld_by_ym[_m["date"]] += _y
+                _yld_net_by_ym[_m["date"]] += (_y * (1 - _ir) if (_ir and _y > 0) else _y)
         _gcache = _SnapshotCache(db, account_ids=_gids)
         _pseries: List[Dict[str, Any]] = []
         _prev_v: Optional[Decimal] = None
@@ -1431,9 +1450,11 @@ def get_asset_yield_series(
             _ym = _d.strftime("%Y-%m")
             if _ym >= cur_ym:
                 continue
-            _v = _gcache.sum_total_basis(_d, marking, tax)
-            _ratio = 0.0 if (_prev_v is None or _prev_v == 0) else _yld_by_ym.get(_ym, 0.0) / float(_prev_v)
-            _pseries.append({"date": _ym, "yield_ratio": _ratio})
+            _v = _gcache.sum_total_basis(_d, marking, TAX_GROSS)  # base sempre bruta
+            _base = 0.0 if (_prev_v is None or _prev_v == 0) else float(_prev_v)
+            _ratio = 0.0 if not _base else _yld_by_ym.get(_ym, 0.0) / _base
+            _ratio_net = 0.0 if not _base else _yld_net_by_ym.get(_ym, 0.0) / _base
+            _pseries.append({"date": _ym, "yield_ratio": _ratio, "yield_ratio_net": _ratio_net})
             _prev_v = _v
         portfolio[_gk] = {"months": _pseries}
 

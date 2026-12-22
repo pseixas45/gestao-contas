@@ -328,20 +328,23 @@ export default function RentabilidadePage() {
     const bankId = bankFilter ? data?.banks.find((b) => b.bank === bankFilter)?.bank_id : null;
     const key = bankId != null ? String(bankId) : 'all';
     const pmonths = (data?.portfolio?.[key]?.months || []).filter((m) => m.date <= effectiveYm);
-    const chain = (arr: typeof pmonths) => arr.reduce((acc, m) => acc * (1 + m.yield_ratio), 1) - 1;
+    const ratio = (m: typeof pmonths[number], net: boolean) => (net ? (m.yield_ratio_net ?? m.yield_ratio) : m.yield_ratio);
+    const chain = (arr: typeof pmonths, net = false) => arr.reduce((acc, m) => acc * (1 + ratio(m, net)), 1) - 1;
     const year = effectiveYm.slice(0, 4);
     const hasTwr = pmonths.length > 0;
+    const yr = pmonths.filter((m) => m.date.slice(0, 4) === year);
+    const has12 = pmonths.length >= 13;
     const twrTotal = hasTwr ? chain(pmonths) * 100 : wavg((m) => m.accTotalPct);
-    const twrYtd = hasTwr ? chain(pmonths.filter((m) => m.date.slice(0, 4) === year)) * 100 : wavg((m) => m.ytdPct);
-    const twr12 = pmonths.length >= 13 ? chain(pmonths.slice(-12)) * 100 : (hasTwr ? null : wavg((m) => m.acc12Pct));
-    const lastPct = hasTwr ? pmonths[pmonths.length - 1].yield_ratio * 100 : wavg((m) => m.lastPct);
+    const twrYtd = hasTwr ? chain(yr) * 100 : wavg((m) => m.ytdPct);
+    const twr12 = has12 ? chain(pmonths.slice(-12)) * 100 : (hasTwr ? null : wavg((m) => m.acc12Pct));
+    const lastPct = hasTwr ? ratio(pmonths[pmonths.length - 1], false) * 100 : wavg((m) => m.lastPct);
     return {
       value,
       lastPct,
       acc12Pct: twr12,
-      acc12NetPct: wavg((m) => m.acc12NetPct),
+      acc12NetPct: has12 ? chain(pmonths.slice(-12), true) * 100 : (hasTwr ? null : wavg((m) => m.acc12NetPct)),
       ytdPct: twrYtd,
-      ytdNetPct: wavg((m) => m.ytdNetPct),
+      ytdNetPct: hasTwr ? chain(yr, true) * 100 : wavg((m) => m.ytdNetPct),
       accTotalPct: twrTotal,
     };
   }, [rows, data, bankFilter, effectiveYm]);

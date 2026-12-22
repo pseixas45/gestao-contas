@@ -985,8 +985,9 @@ export interface AssetYieldData {
   reconciliation: Array<{ date: string; sum_assets_yield: number; unlinked_flow: number }>;
   banks: Array<{ bank_id: number; bank: string }>;
   // TWR da carteira (mesmo motor do dashboard), por 'all' e por bank_id. O
-  // "Total" da tela encadeia yield_ratio p/ bater IDÊNTICO ao dashboard.
-  portfolio?: Record<string, { months: Array<{ date: string; yield_ratio: number }> }>;
+  // "Total" da tela encadeia yield_ratio (bruto) e yield_ratio_net (líquido, IR
+  // por ativo sobre o ganho) p/ bater IDÊNTICO ao dashboard.
+  portfolio?: Record<string, { months: Array<{ date: string; yield_ratio: number; yield_ratio_net?: number }> }>;
 }
 
 export interface UnmatchedLink {
