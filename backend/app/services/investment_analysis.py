@@ -1402,9 +1402,45 @@ def get_asset_yield_series(
             banks_present.append({"bank_id": bid, "bank": a.get("bank")})
     banks_present.sort(key=lambda b: b["bank"] or "")
 
+    # ---- Rentabilidade da carteira (TWR) — MESMO cálculo do dashboard, p/ a tela
+    # por-ativo exibir no "Total" o número IDÊNTICO ao do dashboard. Reconstrói
+    # ratio(m) = Σ rendimento-por-ativo(m) / sum_total_basis(m-1) (exatamente o que
+    # get_investment_series faz), por 'all' e por banco. O frontend encadeia p/
+    # YTD/12m/total. Reconstruído (não via get_investment_series) p/ não refazer o
+    # agregado pesado — usa os yields já calculados + a base do snapshot cache.
+    portfolio: Dict[str, Dict[str, Any]] = {}
+    _groups: Dict[str, List[int]] = {"all": acc_ids}
+    _bb: Dict[int, List[int]] = defaultdict(list)
+    for _a in accounts:
+        if _a.bank_id:
+            _bb[_a.bank_id].append(_a.id)
+    for _bid, _ids in _bb.items():
+        _groups[str(_bid)] = _ids
+    for _gk, _gids in _groups.items():
+        _gset = set(_gids)
+        _yld_by_ym: Dict[str, float] = defaultdict(float)
+        for _a in assets_out:
+            if not (set(_a.get("account_ids", [])) & _gset):
+                continue
+            for _m in _a["months"]:
+                _yld_by_ym[_m["date"]] += _m["yield_value"]
+        _gcache = _SnapshotCache(db, account_ids=_gids)
+        _pseries: List[Dict[str, Any]] = []
+        _prev_v: Optional[Decimal] = None
+        for _d in _gcache.distinct_dates:
+            _ym = _d.strftime("%Y-%m")
+            if _ym >= cur_ym:
+                continue
+            _v = _gcache.sum_total_basis(_d, marking, tax)
+            _ratio = 0.0 if (_prev_v is None or _prev_v == 0) else _yld_by_ym.get(_ym, 0.0) / float(_prev_v)
+            _pseries.append({"date": _ym, "yield_ratio": _ratio})
+            _prev_v = _v
+        portfolio[_gk] = {"months": _pseries}
+
     return {
         "assets": assets_out, "months": months,
         "reconciliation": reconciliation, "banks": banks_present,
+        "portfolio": portfolio,
         "marking": marking, "tax": tax,
     }
 

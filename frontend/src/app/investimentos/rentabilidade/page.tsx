@@ -309,7 +309,10 @@ export default function RentabilidadePage() {
     [data],
   );
 
-  // Total da seleção: valor somado + rentabilidade ponderada pelo valor.
+  // Total da carteira: valor somado + rentabilidade TWR (MESMO motor do dashboard).
+  // O % vem da série `portfolio` do backend (ratio mensal = rendimento/patrimônio
+  // anterior), encadeada — bate IDÊNTICO ao dashboard. 'all' ou o banco filtrado.
+  // (net segue aproximado por ponderação enquanto o motor não estima IR por ativo.)
   const totals = useMemo(() => {
     if (!rows.length) return null;
     const value = rows.reduce((s, r) => s + r.metrics.value, 0);
@@ -321,16 +324,27 @@ export default function RentabilidadePage() {
       }
       return den ? num / den : null;
     };
+    // TWR da carteira / banco selecionado, encadeando os ratios do portfolio.
+    const bankId = bankFilter ? data?.banks.find((b) => b.bank === bankFilter)?.bank_id : null;
+    const key = bankId != null ? String(bankId) : 'all';
+    const pmonths = (data?.portfolio?.[key]?.months || []).filter((m) => m.date <= effectiveYm);
+    const chain = (arr: typeof pmonths) => arr.reduce((acc, m) => acc * (1 + m.yield_ratio), 1) - 1;
+    const year = effectiveYm.slice(0, 4);
+    const hasTwr = pmonths.length > 0;
+    const twrTotal = hasTwr ? chain(pmonths) * 100 : wavg((m) => m.accTotalPct);
+    const twrYtd = hasTwr ? chain(pmonths.filter((m) => m.date.slice(0, 4) === year)) * 100 : wavg((m) => m.ytdPct);
+    const twr12 = pmonths.length >= 13 ? chain(pmonths.slice(-12)) * 100 : (hasTwr ? null : wavg((m) => m.acc12Pct));
+    const lastPct = hasTwr ? pmonths[pmonths.length - 1].yield_ratio * 100 : wavg((m) => m.lastPct);
     return {
       value,
-      lastPct: wavg((m) => m.lastPct),
-      acc12Pct: wavg((m) => m.acc12Pct),
+      lastPct,
+      acc12Pct: twr12,
       acc12NetPct: wavg((m) => m.acc12NetPct),
-      ytdPct: wavg((m) => m.ytdPct),
+      ytdPct: twrYtd,
       ytdNetPct: wavg((m) => m.ytdNetPct),
-      accTotalPct: wavg((m) => m.accTotalPct),
+      accTotalPct: twrTotal,
     };
-  }, [rows]);
+  }, [rows, data, bankFilter, effectiveYm]);
 
   const alertMonths = (data?.reconciliation || []).filter((r) => r.unlinked_flow > 1000);
 
@@ -503,7 +517,7 @@ export default function RentabilidadePage() {
                 {totals && (
                   <tfoot className="bg-slate-50 border-t-2 border-slate-200 font-semibold text-slate-700">
                     <tr>
-                      <td className="px-3 py-3">Total ({rows.length}) · ponderado por valor</td>
+                      <td className="px-3 py-3">Total ({rows.length}) · rentab. TWR da carteira{bankFilter ? ` (${bankFilter})` : ''}</td>
                       <td className="px-3 py-3 text-right tabular-nums">{formatCurrency(totals.value)}</td>
                       <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.lastPct)}`}>{fmtPct(totals.lastPct)}</td>
                       <td className={`px-3 py-3 text-right tabular-nums ${pctColor(totals.acc12Pct)}`}>{fmtPct(totals.acc12Pct)}</td>

@@ -1033,34 +1033,23 @@ def monthly_yield_endpoint(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ):
-    """Série temporal de rendimento mensal em R$ e %."""
+    """Série temporal de rendimento mensal em R$ e %.
+
+    Usa o MESMO motor das demais telas (get_history → get_investment_series):
+    o rendimento já vem da soma do motor por-ativo e a rentabilidade do mês é o
+    yield_ratio do portfólio. NÃO recalcula — senão divergiria do dashboard.
+    """
     cache = analysis._SnapshotCache(db, account_id)
     history = analysis.get_history(db, account_id, cache=cache)
-
-    results = []
-    prev = None
-    for point in history:
-        entry = {
+    return [
+        {
             "date": point["date"],
             "total_value": point["total_value"],
+            "yield_value": point["yield_value"],
+            "yield_pct": point["yield_pct"],
         }
-
-        if prev:
-            invested_delta = (point.get("total_invested") or 0) - (prev.get("total_invested") or 0)
-            yield_value = point["total_value"] - prev["total_value"] - max(invested_delta, 0)
-            entry["yield_value"] = round(yield_value, 2)
-            if prev["total_value"] > 0:
-                entry["yield_pct"] = round(yield_value / prev["total_value"] * 100, 2)
-            else:
-                entry["yield_pct"] = 0
-        else:
-            entry["yield_value"] = 0
-            entry["yield_pct"] = 0
-
-        results.append(entry)
-        prev = point
-
-    return results
+        for point in history
+    ]
 
 
 @router.get("/position-evolution")
