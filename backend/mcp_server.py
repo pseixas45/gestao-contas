@@ -500,6 +500,18 @@ def http_app():
                 except Exception as e:
                     db.rollback()
                     info[tbl] = f"ERR {str(e)[:60]}"
+            # roda o motor de rentabilidade no ambiente do Render p/ capturar erro real
+            try:
+                res = analysis.get_asset_yield_series(db, marking="mixed", tax="gross")
+                info["engine_ok"] = True
+                info["engine_months"] = len(res.get("months") or [])
+                info["engine_assets"] = len(res.get("assets") or [])
+                info["engine_portfolio_keys"] = list((res.get("portfolio") or {}).keys())[:6]
+            except Exception as e:
+                import traceback as _tb
+                info["engine_ok"] = False
+                info["engine_error"] = f"{type(e).__name__}: {str(e)[:200]}"
+                info["engine_tb"] = _tb.format_exc()[-600:]
         finally:
             db.close()
         return _JSON(info)
