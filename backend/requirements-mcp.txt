@@ -12,7 +12,7 @@ uvicorn[standard]>=0.27
 # Acesso ao banco e à lógica de negócio (mesmas versões do app p/ compat dos models)
 sqlalchemy==2.0.25
 psycopg2-binary==2.9.9
-python-dotenv==1.0.0
+python-dotenv>=1.1.0          # fastmcp-slim exige >=1.1.0 (não pinar 1.0.0)
 httpx>=0.26           # market data (curve_value_service)
 pydantic>=2.5
 pydantic-settings>=2.1
