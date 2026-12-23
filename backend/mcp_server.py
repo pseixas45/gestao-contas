@@ -295,6 +295,15 @@ def _chain(months, key, ano=None) -> float:
     return round((acc - 1) * 100, 2)
 
 
+def _liquida(bruto_pct: float, ir: float, exempt: bool = False) -> float:
+    """Rentabilidade líquida de IR. Imposto só incide sobre GANHO: se o ativo é
+    isento ou o retorno é <= 0 (prejuízo/zero), o líquido é igual ao bruto —
+    não se desconta imposto de quem não teve lucro."""
+    if exempt or ir <= 0 or bruto_pct <= 0:
+        return round(bruto_pct, 2)
+    return round(bruto_pct * (1 - ir), 2)
+
+
 def _rentabilidade_por_ativo(banco=None, conta=None, incluir_vencidas=False) -> Dict[str, Any]:
     db = SessionLocal()
     try:
@@ -312,15 +321,16 @@ def _rentabilidade_por_ativo(banco=None, conta=None, incluir_vencidas=False) -> 
                 if not any(conta.lower() in n.lower() for n in names):
                     continue
             ir = a.get("ir_rate") or 0.0
+            exempt = bool(a.get("ir_exempt"))
             acum = a["yield_accum_pct"]
             ytd = _chain(a["months"], "yield_ratio", ano)
             out.append({
                 "ativo": a["asset_name"], "banco": a.get("bank"), "classe": a.get("asset_class"),
                 "valor_atual": round(a["current_value"], 2),
                 "rentab_acum_bruta_pct": acum,
-                "rentab_acum_liquida_pct": round(acum * (1 - ir), 2),
+                "rentab_acum_liquida_pct": _liquida(acum, ir, exempt),
                 f"rentab_{ano}_bruta_pct": ytd,
-                f"rentab_{ano}_liquida_pct": round(ytd * (1 - ir), 2),
+                f"rentab_{ano}_liquida_pct": _liquida(ytd, ir, exempt),
                 "ir_rate": ir, "taxa_contratada": a.get("contracted_rate"),
                 "vencida": a.get("is_closed", False),
             })

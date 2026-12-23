@@ -68,9 +68,11 @@ function computeMetrics(asset: AssetYieldSeries, refYm: string, basis: Basis): M
     lastRs,
     lastPct: ratio(last) * 100,
     acc12Pct: acc12 == null ? null : acc12 * 100,
-    acc12NetPct: acc12 == null ? null : acc12 * (1 - asset.ir_rate) * 100, // líq. (aprox.: IR s/ ganho)
+    // Líquido: IR só incide sobre GANHO. Retorno <= 0 (prejuízo/zero) → líq = bruto
+    // (não se desconta imposto de quem não teve lucro). Isentos têm ir_rate=0.
+    acc12NetPct: acc12 == null ? null : (acc12 > 0 ? acc12 * (1 - asset.ir_rate) : acc12) * 100,
     ytdPct: ytd * 100,
-    ytdNetPct: ytd * (1 - asset.ir_rate) * 100, // ano líquido (mesmo critério da Líq. 12m)
+    ytdNetPct: (ytd > 0 ? ytd * (1 - asset.ir_rate) : ytd) * 100,
     accTotalPct: chain(rows) * 100,
     totalRs,
   };
