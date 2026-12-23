@@ -479,6 +479,31 @@ def http_app():
     # Rota de saúde simples (Render / verificação manual) — fora da proteção.
     from starlette.responses import JSONResponse as _JSON
     app.add_route("/healthz", lambda r: _JSON({"status": "ok", "oauth": _auth is not None}), methods=["GET"])
+
+    def _diag(r):  # TEMP — diagnóstico de banco/schema; remover após uso
+        import re as _re
+        info = {"db_schema": os.getenv("DB_SCHEMA") or ""}
+        try:
+            from app.config import settings as _s
+            m = _re.search(r"@([^/]+)/([^?]+)", _s.DATABASE_URL)
+            info["db_host"] = m.group(1) if m else "?"
+            info["db_name"] = m.group(2) if m else "?"
+        except Exception as e:
+            info["db_url_err"] = str(e)[:80]
+        db = SessionLocal()
+        try:
+            from sqlalchemy import text as _t
+            for tbl in ["bank_accounts", "transactions", "investment_snapshots",
+                        "investment_positions", "assets"]:
+                try:
+                    info[tbl] = db.execute(_t(f"select count(*) from {tbl}")).scalar()
+                except Exception as e:
+                    db.rollback()
+                    info[tbl] = f"ERR {str(e)[:60]}"
+        finally:
+            db.close()
+        return _JSON(info)
+    app.add_route("/diag", _diag, methods=["GET"])
     token = os.getenv("MCP_TOKEN")
     if token and _auth is None:  # só usa o token-gate quando NÃO há OAuth (AuthKit)
         from starlette.middleware.base import BaseHTTPMiddleware
