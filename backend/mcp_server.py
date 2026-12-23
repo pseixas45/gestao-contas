@@ -23,10 +23,13 @@ Claude.ai/ChatGPT esperam OAuth — próximo passo antes de abrir a terceiros.
 """
 from __future__ import annotations
 
+import logging
 import os
 from datetime import date
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("mcp")
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import joinedload
@@ -410,8 +413,65 @@ def _build_auth():
     return None
 
 
+def _allowed_principals() -> set:
+    """Identidades liberadas (env MCP_ALLOWED_PRINCIPALS, separadas por vírgula).
+    Vazio = acesso aberto a qualquer token válido do AuthKit."""
+    raw = os.getenv("MCP_ALLOWED_PRINCIPALS", "")
+    return {p.strip().lower() for p in raw.split(",") if p.strip()}
+
+
+def _token_identifiers():
+    """(ids, claims): identificadores do token OAuth (email/sub/username + qualquer
+    claim que pareça e-mail), em minúsculas, e o dict de claims (p/ log de auditoria)."""
+    claims: Dict[str, Any] = {}
+    try:
+        from fastmcp.server.dependencies import get_access_token
+        tok = get_access_token()
+        if tok and getattr(tok, "claims", None):
+            claims = dict(tok.claims)
+    except Exception:
+        claims = {}
+    ids = set()
+    for k in ("email", "sub", "preferred_username", "username"):
+        v = claims.get(k)
+        if v:
+            ids.add(str(v).lower())
+    for v in claims.values():
+        if isinstance(v, str) and "@" in v:
+            ids.add(v.lower())
+    return ids, claims
+
+
 _auth = _build_auth()
-mcp = FastMCP("Gestão de Contas", auth=_auth)
+
+
+def _build_middlewares():
+    """Allowlist central: toda chamada de tool loga a identidade (auditoria) e, se
+    MCP_ALLOWED_PRINCIPALS estiver setado, bloqueia quem não estiver na lista.
+    Devolve um ToolError genérico (mask_error_details esconde erros internos)."""
+    try:
+        from fastmcp.server.middleware import Middleware
+    except Exception:
+        return []
+
+    class _AllowlistMiddleware(Middleware):
+        async def on_call_tool(self, context, call_next):
+            allowed = _allowed_principals()
+            ids, claims = _token_identifiers()
+            tool = getattr(getattr(context, "message", None), "name", "?")
+            logger.warning("MCP tool=%s principal_ids=%s claim_keys=%s",
+                           tool, sorted(ids), sorted(claims.keys()))
+            if allowed and not (ids & allowed):
+                from fastmcp.exceptions import ToolError
+                raise ToolError("Acesso não autorizado a este serviço.")
+            return await call_next(context)
+
+    return [_AllowlistMiddleware()]
+
+
+mcp = FastMCP("Gestão de Contas", auth=_auth, mask_error_details=True)
+for _mw in _build_middlewares():
+    mcp.add_middleware(_mw)
 
 
 @mcp.tool()
