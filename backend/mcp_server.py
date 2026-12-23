@@ -358,12 +358,34 @@ def _build_auth():
     roda sem OAuth. Env:
         MCP_AUTHKIT_DOMAIN = https://realistic-ripple-88-staging.authkit.app
         MCP_BASE_URL       = URL pública do serviço MCP (Render), ex .../mcp
+        MCP_OAUTH_AUDIENCE = (opcional) valor esperado do claim `aud` do token.
+
+    AUDIENCE: por padrão o AuthKitProvider amarra o `aud` esperado à URL do
+    recurso (.../mcp) via Resource Indicators (RFC 8707). Mas o WorkOS AuthKit
+    (sem Resource Indicator configurado no dashboard) emite o token com
+    `aud` = Client ID da aplicação (ex client_01MAHDGK...). Isso derrubava TODO
+    token com "audience mismatch" → 401. Para corrigir sem depender do dashboard,
+    passamos um JWTVerifier próprio e setamos o audience esperado via
+    MCP_OAUTH_AUDIENCE (= o Client ID do WorkOS). Se a env não for setada, o
+    audience fica None e a checagem é pulada (valida só assinatura/issuer).
     """
     domain = os.getenv("MCP_AUTHKIT_DOMAIN")
     base_url = os.getenv("MCP_BASE_URL")
     if domain and base_url:
         from fastmcp.server.auth.providers.workos import AuthKitProvider
-        return AuthKitProvider(authkit_domain=domain, base_url=base_url)
+        from fastmcp.server.auth.providers.jwt import JWTVerifier
+        dom = str(domain).rstrip("/")
+        verifier = JWTVerifier(
+            jwks_uri=f"{dom}/oauth2/jwks",
+            issuer=dom,
+            algorithm="RS256",
+            audience=os.getenv("MCP_OAUTH_AUDIENCE") or None,
+        )
+        return AuthKitProvider(
+            authkit_domain=domain,
+            base_url=base_url,
+            token_verifier=verifier,
+        )
     return None
 
 
