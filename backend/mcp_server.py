@@ -454,6 +454,9 @@ def http_app():
         app.mount("/mcp", mcp_app)
     """
     app = mcp.http_app()
+    # Rota de saúde simples (Render / verificação manual) — fora da proteção.
+    from starlette.responses import JSONResponse as _JSON
+    app.add_route("/healthz", lambda r: _JSON({"status": "ok", "oauth": _auth is not None}), methods=["GET"])
     token = os.getenv("MCP_TOKEN")
     if token and _auth is None:  # só usa o token-gate quando NÃO há OAuth (AuthKit)
         from starlette.middleware.base import BaseHTTPMiddleware
