@@ -23,9 +23,10 @@ Claude.ai/ChatGPT esperam OAuth — próximo passo antes de abrir a terceiros.
 """
 from __future__ import annotations
 
+import calendar
 import logging
 import os
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
@@ -544,6 +545,221 @@ def rentabilidade_carteira(ano: str = None, banco: str = None) -> dict:
     Args: ano ('2026'); banco (opcional, ex: 'C6'). Mesmo motor do dashboard.
     """
     return _rentabilidade_carteira(ano, banco)
+
+
+# ============================================================
+# RELATÓRIOS PADRÃO (análise determinística — mesma lógica sempre)
+# ============================================================
+
+def _acc_bank_map(db) -> Dict[int, str]:
+    rows = db.query(BankAccount.id, Bank.name).join(Bank, BankAccount.bank_id == Bank.id).all()
+    return {r[0]: r[1] for r in rows}
+
+
+def _mes_ref(mes: Optional[str]) -> Optional[date]:
+    """'YYYY-MM' -> último dia do mês. None -> None (motor usa o último snapshot)."""
+    if not mes:
+        return None
+    y, m = int(mes[:4]), int(mes[5:7])
+    return date(y, m, calendar.monthrange(y, m)[1])
+
+
+def _relatorio_investimentos(mes: Optional[str] = None) -> Dict[str, Any]:
+    """Relatório padrão de investimentos (determinístico). Reusa o mesmo motor do
+    dashboard/telas (marcação Mista, TWR, IR só sobre ganho)."""
+    db = SessionLocal()
+    try:
+        ref = _mes_ref(mes)
+        ov_g = analysis.get_portfolio_overview(db, reference_date=ref, marking="mixed", tax="gross")
+        ov_n = analysis.get_portfolio_overview(db, reference_date=ref, marking="mixed", tax="net")
+        ref_iso = ov_g["reference_date"]
+        ref_ym = ref_iso[:7]
+        year = ref_ym[:4]
+
+        # Patrimônio por banco (soma das contas naquele mês)
+        accbank = _acc_bank_map(db)
+        porb: Dict[str, float] = {}
+        for a in ov_g.get("accounts", []):
+            b = accbank.get(a["account_id"], "?")
+            porb[b] = porb.get(b, 0.0) + (a.get("total_value") or 0.0)
+        por_banco = sorted(({"banco": b, "patrimonio": round(v, 2)} for b, v in porb.items()),
+                           key=lambda x: -x["patrimonio"])
+
+        # Série por ativo (acumulada, top/piores, classe) — tudo até o mês de referência
+        res = analysis.get_asset_yield_series(db, marking="mixed", tax="gross")
+        pm = [x for x in res.get("portfolio", {}).get("all", {}).get("months", []) if x["date"] <= ref_ym]
+
+        def _val_at(a):
+            v = None
+            for x in a["months"]:
+                if x["date"] <= ref_ym:
+                    v = x.get("value")
+            return v if v is not None else a.get("current_value")
+
+        ativos = []
+        for a in res["assets"]:
+            if a.get("is_closed"):
+                continue
+            val = _val_at(a) or 0.0
+            if val <= 0:
+                continue
+            ir = a.get("ir_rate") or 0.0
+            ex = bool(a.get("ir_exempt"))
+            mths = [x for x in a["months"] if x["date"] <= ref_ym]
+            ytd = _chain(mths, "yield_ratio", year)
+            ativos.append({
+                "ativo": a["asset_name"], "banco": a.get("bank"),
+                "classe": a.get("asset_class") or "Outros",
+                "valor": round(val, 2),
+                "rentab_ano_bruta_pct": ytd,
+                "rentab_ano_liquida_pct": _liquida(ytd, ir, ex),
+            })
+        por_valor_ytd = sorted(ativos, key=lambda x: -x["rentab_ano_bruta_pct"])
+        total_pat = ov_g.get("total_value") or sum(a["valor"] for a in ativos) or 0.0
+
+        # Quebra por classe (valor + rentab. no ano ponderada por valor)
+        classes: Dict[str, Dict[str, float]] = {}
+        for a in ativos:
+            c = classes.setdefault(a["classe"], {"valor": 0.0, "wb": 0.0, "wl": 0.0})
+            c["valor"] += a["valor"]
+            c["wb"] += a["valor"] * a["rentab_ano_bruta_pct"]
+            c["wl"] += a["valor"] * a["rentab_ano_liquida_pct"]
+        por_classe = sorted(({
+            "classe": c, "valor": round(v["valor"], 2),
+            "participacao_pct": round(v["valor"] / total_pat * 100, 1) if total_pat else 0.0,
+            "rentab_ano_bruta_pct": round(v["wb"] / v["valor"], 2) if v["valor"] else 0.0,
+            "rentab_ano_liquida_pct": round(v["wl"] / v["valor"], 2) if v["valor"] else 0.0,
+        } for c, v in classes.items()), key=lambda x: -x["valor"])
+
+        # Benchmark CDI/IPCA no ano (best-effort)
+        try:
+            from app.services.market_data_service import MarketDataService
+            md = MarketDataService(db)
+            y0 = date(int(year), 1, 1)
+            yref = date.fromisoformat(ref_iso)
+            cdi = (float(md.get_accumulated_cdi(y0, yref)) - 1) * 100
+            ipca = (float(md.get_accumulated_ipca(y0, yref)) - 1) * 100
+            carteira_ano = ov_g.get("ytd_yield_pct")
+            benchmark = {
+                "cdi_ano_pct": round(cdi, 2), "ipca_ano_pct": round(ipca, 2),
+                "carteira_vs_cdi_pp": round(carteira_ano - cdi, 2) if carteira_ano is not None else None,
+                "carteira_pct_do_cdi": round(carteira_ano / cdi * 100, 1) if (carteira_ano is not None and cdi) else None,
+            }
+        except Exception:
+            benchmark = {"cdi_ano_pct": None, "ipca_ano_pct": None, "obs": "sem dados de mercado"}
+
+        return {
+            "mes_referencia": ref_ym,
+            "patrimonio": {
+                "total": round(total_pat, 2),
+                "variacao_mes": round(ov_g.get("monthly_change") or 0.0, 2),
+                "por_banco": por_banco,
+            },
+            "rentabilidade": {
+                "mes_bruta_pct": ov_g.get("monthly_yield_pct"),
+                "mes_liquida_pct": ov_n.get("monthly_yield_pct"),
+                "ano_bruta_pct": ov_g.get("ytd_yield_pct"),
+                "ano_liquida_pct": ov_n.get("ytd_yield_pct"),
+                "acumulada_bruta_pct": _chain(pm, "yield_ratio"),
+                "acumulada_liquida_pct": _chain(pm, "yield_ratio_net"),
+            },
+            "fluxo": {
+                "aporte_mes": round(ov_g.get("monthly_contribution") or 0.0, 2),
+                "rendimento_mes": round(ov_g.get("monthly_yield_value") or 0.0, 2),
+                "aporte_ano": round(ov_g.get("ytd_contribution") or 0.0, 2),
+                "rendimento_ano": round(ov_g.get("ytd_yield_value") or 0.0, 2),
+            },
+            "top5_ativos_ano": por_valor_ytd[:5],
+            "piores5_ativos_ano": por_valor_ytd[-5:][::-1],
+            "por_classe": por_classe,
+            "benchmark_ano": benchmark,
+        }
+    finally:
+        db.close()
+
+
+def _maiores_despesas(db, d0: date, d1: date, limite: int = 10) -> List[Dict[str, Any]]:
+    q = (db.query(Transaction)
+         .options(joinedload(Transaction.category),
+                  joinedload(Transaction.account).joinedload(BankAccount.bank))
+         .outerjoin(Category, Transaction.category_id == Category.id)
+         .filter(Transaction.date >= d0, Transaction.date <= d1))
+    q = _filter_tipo(q, "despesa")
+    q = _apply_scope(q, _principal())
+    rows = q.order_by(Transaction.amount_brl.asc()).limit(limite).all()
+    return [{
+        "data": t.date.isoformat(), "descricao": t.description,
+        "valor": round(abs(_f(t.amount_brl)), 2),
+        "categoria": t.category.name if t.category else None,
+        "banco": t.account.bank.name if t.account and t.account.bank else None,
+    } for t in rows]
+
+
+def _relatorio_despesas(mes: Optional[str] = None) -> Dict[str, Any]:
+    """Relatório padrão de despesas (determinístico). Mesmo critério das telas:
+    despesa = saída, excluindo transferências e fluxos de investimento."""
+    db = SessionLocal()
+    try:
+        d0, d1 = _period(mes, mes, db)
+        ym = f"{d0:%Y-%m}"
+        desp = _despesas_por_categoria(ym, ym, tipo="despesa")
+        rec = _despesas_por_categoria(ym, ym, tipo="receita")
+        total_desp = desp["total"]
+        total_rec = rec["total"]
+
+        # Mês anterior e média dos 3 meses anteriores
+        prev = d0.replace(day=1) - timedelta(days=1)
+        prev_ym = f"{prev:%Y-%m}"
+        desp_prev = _despesas_por_categoria(prev_ym, prev_ym, tipo="despesa")["total"]
+        var_pct = round((total_desp - desp_prev) / desp_prev * 100, 1) if desp_prev else None
+        prevs = []
+        pm = d0
+        for _ in range(3):
+            pm = pm.replace(day=1) - timedelta(days=1)
+            pym = f"{pm:%Y-%m}"
+            prevs.append(_despesas_por_categoria(pym, pym, tipo="despesa")["total"])
+        media3 = round(sum(prevs) / len(prevs), 2) if prevs else None
+
+        return {
+            "mes_referencia": ym,
+            "resumo": {
+                "mes_parcial": ym == date.today().strftime("%Y-%m"),  # mês corrente ainda incompleto
+                "total_despesas": total_desp,
+                "total_receitas": total_rec,
+                "saldo_mes": round(total_rec - total_desp, 2),
+                "despesas_mes_anterior": desp_prev,
+                "variacao_vs_mes_anterior_pct": var_pct,
+                "media_despesas_3m_anteriores": media3,
+            },
+            "por_categoria": desp["categorias"],
+            "por_banco": _despesas_por_banco(ym, ym, tipo="despesa")["contas"],
+            "maiores_lancamentos": _maiores_despesas(db, d0, d1, limite=10),
+        }
+    finally:
+        db.close()
+
+
+@mcp.tool()
+def relatorio_investimentos(mes: str = None) -> dict:
+    """Relatório PADRÃO de investimentos do mês (mesma lógica/formato sempre).
+
+    Traz: patrimônio total e por banco (+ variação no mês); rentabilidade no mês,
+    no ano e acumulada — BRUTA e LÍQUIDA; aporte × rendimento (mês e ano); top 5 e
+    piores 5 ativos do ano; quebra por classe (valor, participação e rentab.);
+    comparação com CDI e IPCA no ano. Args: mes ('YYYY-MM'); vazio = mês mais recente.
+    """
+    return _relatorio_investimentos(mes)
+
+
+@mcp.tool()
+def relatorio_despesas(mes: str = None) -> dict:
+    """Relatório PADRÃO de despesas do mês (mesma lógica/formato sempre).
+
+    Traz: total de despesas e receitas e saldo do mês; variação vs mês anterior e
+    média dos 3 meses anteriores; despesas por categoria e por banco; os 10 maiores
+    lançamentos. Args: mes ('YYYY-MM'); vazio = último mês com lançamentos.
+    """
+    return _relatorio_despesas(mes)
 
 
 def http_app():
