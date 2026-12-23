@@ -263,10 +263,21 @@ def _contas() -> List[Dict[str, Any]]:
     try:
         rows = (db.query(BankAccount).options(joinedload(BankAccount.bank))
                 .filter(BankAccount.is_active == True).order_by(BankAccount.name).all())  # noqa: E712
+        # Contas de investimento: o saldo real vem do total_value do último snapshot
+        # (o current_balance cru fica 0 — o app só faz esse override na camada da API).
+        from app.models.investment import InvestmentSnapshot
+        inv_bal: Dict[int, Any] = {}
+        for a in rows:
+            if a.account_type == 'investment':
+                snap = (db.query(InvestmentSnapshot)
+                        .filter(InvestmentSnapshot.account_id == a.id)
+                        .order_by(InvestmentSnapshot.snapshot_date.desc()).first())
+                if snap and snap.total_value:
+                    inv_bal[a.id] = snap.total_value
         return [{"id": a.id, "nome": a.name, "banco": a.bank.name if a.bank else None,
                  "tipo": a.account_type.value if a.account_type else None,
                  "moeda": a.currency.value if a.currency else "BRL",
-                 "saldo_atual": _f(a.current_balance)} for a in rows]
+                 "saldo_atual": _f(inv_bal.get(a.id, a.current_balance))} for a in rows]
     finally:
         db.close()
 
@@ -479,43 +490,6 @@ def http_app():
     # Rota de saúde simples (Render / verificação manual) — fora da proteção.
     from starlette.responses import JSONResponse as _JSON
     app.add_route("/healthz", lambda r: _JSON({"status": "ok", "oauth": _auth is not None}), methods=["GET"])
-
-    def _diag(r):  # TEMP — diagnóstico de banco/schema; remover após uso
-        import re as _re
-        info = {"db_schema": os.getenv("DB_SCHEMA") or ""}
-        try:
-            from app.config import settings as _s
-            m = _re.search(r"@([^/]+)/([^?]+)", _s.DATABASE_URL)
-            info["db_host"] = m.group(1) if m else "?"
-            info["db_name"] = m.group(2) if m else "?"
-        except Exception as e:
-            info["db_url_err"] = str(e)[:80]
-        db = SessionLocal()
-        try:
-            from sqlalchemy import text as _t
-            for tbl in ["bank_accounts", "transactions", "investment_snapshots",
-                        "investment_positions", "assets"]:
-                try:
-                    info[tbl] = db.execute(_t(f"select count(*) from {tbl}")).scalar()
-                except Exception as e:
-                    db.rollback()
-                    info[tbl] = f"ERR {str(e)[:60]}"
-            # roda o motor de rentabilidade no ambiente do Render p/ capturar erro real
-            try:
-                res = analysis.get_asset_yield_series(db, marking="mixed", tax="gross")
-                info["engine_ok"] = True
-                info["engine_months"] = len(res.get("months") or [])
-                info["engine_assets"] = len(res.get("assets") or [])
-                info["engine_portfolio_keys"] = list((res.get("portfolio") or {}).keys())[:6]
-            except Exception as e:
-                import traceback as _tb
-                info["engine_ok"] = False
-                info["engine_error"] = f"{type(e).__name__}: {str(e)[:200]}"
-                info["engine_tb"] = _tb.format_exc()[-600:]
-        finally:
-            db.close()
-        return _JSON(info)
-    app.add_route("/diag", _diag, methods=["GET"])
     token = os.getenv("MCP_TOKEN")
     if token and _auth is None:  # só usa o token-gate quando NÃO há OAuth (AuthKit)
         from starlette.middleware.base import BaseHTTPMiddleware
